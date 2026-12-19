@@ -188,7 +188,7 @@ jobs:
 
           $core = [version]($env:VERSION -replace '-.*$', '')
           $assemblyVersion = [version]"$($core.Major).$($core.Minor).$($core.Build).0"
-          foreach ($tfm in 'net10.0', 'net11.0', 'net48', 'netstandard2.0') {
+          foreach ($tfm in 'net10.0', 'net48', 'netstandard2.0') {
             $dll = Join-Path $dir "lib/$tfm/JackcessDotNet.dll"
             if (-not (Test-Path $dll)) { throw "lib/$tfm/JackcessDotNet.dll is missing from the package" }
             $name = [System.Reflection.AssemblyName]::GetAssemblyName($dll)
