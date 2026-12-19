@@ -55,7 +55,7 @@ jobs:
     name: Retired publish workflow stays disabled
     runs-on: ubuntu-latest
     permissions:
-      actions: read
+      actions: write
     steps:
       - name: The workflow at nuget-publish.yml is disabled
         env:
@@ -64,7 +64,12 @@ jobs:
           state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nuget-publish.yml" --jq .state)
           echo "The workflow at .github/workflows/nuget-publish.yml is $state"
           if [ "$state" != "disabled_manually" ]; then
-            echo "::error::It must stay disabled: gh workflow disable nuget-publish.yml --repo $GITHUB_REPOSITORY"
+            echo "Disabling nuget-publish.yml so tagged releases cannot use the retired path"
+            gh workflow disable nuget-publish.yml --repo "$GITHUB_REPOSITORY"
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nuget-publish.yml" --jq .state)
+          fi
+          if [ "$state" != "disabled_manually" ]; then
+            echo "::error::nuget-publish.yml is still $state after disable"
             exit 1
           fi
 
