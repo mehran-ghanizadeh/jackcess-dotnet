@@ -44,7 +44,7 @@ concurrency:
 env:
   DOTNET_NOLOGO: 'true'
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
-  PACKAGE_ID: Jackcess.Net
+  PACKAGE_ID: JackcessDotNet
   PROJECT: src/JackcessDotNet/JackcessDotNet.csproj
 
 jobs:
