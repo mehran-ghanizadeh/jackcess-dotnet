@@ -7,20 +7,18 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RootNamespace>JackcessDotNet</RootNamespace>
     <AssemblyName>JackcessDotNet</AssemblyName>
-    <!-- The package ID is not the assembly name: nuget.org's JackcessDotNet is the upstream port's
-         package (net10.0 only), so this one has an ID of its own. The assembly and namespace stay
-         JackcessDotNet, so code written against either reads the same. -->
+    <!-- Package id JackcessDotNet (this repo). Related engine port: markmario/jackcess-dotnet (Jackcess.Net). -->
     <PackageId>JackcessDotNet</PackageId>
     <!-- The release tag is the version: CI passes -p:Version from a vX.Y.Z tag (scripts/Assert-ReleaseTag.ps1),
          and the assembly, file and package versions all follow it. This is only the untagged default, so a
          local or branch build is plainly not a release and cannot shadow a published package in
          ~/.nuget/packages. Do not edit it to cut a release. -->
-    <Version>4.0.0-preview.1</Version>
+    <Version>4.0.0-preview.2</Version>
     <!-- The floor a release tag is checked against. A breaking change to the public API raises it to the
          next major in the same change, so it cannot ship as a minor or patch release. 2.0.0 because the
          public API has changed since upstream's 1.2.2, where this repository started. -->
     <MinimumReleaseVersion>2.0.0</MinimumReleaseVersion>
-    <Description>Pure managed library for reading and writing Microsoft Access (.mdb and .accdb) files for modern .NET (net10.0), .NET Framework 4.8, and .NET Standard 2.0, with no ACE or ODBC driver. A port of the Jackcess Java library whose files are checked against Access's own engine.</Description>
+    <Description>Pure managed Access (.mdb / .accdb) I/O for net10.0, .NET Framework 4.8 and netstandard2.0, without ACE or ODBC. Integrates the engine from markmario/jackcess-dotnet (https://github.com/markmario/jackcess-dotnet) and ships as JackcessDotNet with the legacy API (TreatNullAsBlank, ListTables, ExportToDataTable, …). Behaviour follows Java Jackcess and is checked against Access.</Description>
     <Authors>Mehran Ghanizadeh; markmario</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <Optimize>true</Optimize>
@@ -30,7 +28,7 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\..\artifacts</PackageOutputPath>
-    <PackageTags>access;mdb;accdb;jet;jackcess;database</PackageTags>
+    <PackageTags>access;mdb;accdb;jet;jackcess;jackcessdotnet;database</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>jackcess.png</PackageIcon>
 
@@ -44,7 +42,7 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <!-- nuget.org shows this under "Release Notes"; the full history ships in CHANGELOG.md. -->
-    <PackageReleaseNotes>JackcessDotNet fork: CHANGELOG in the package or https://github.com/mehran-ghanizadeh/jackcess-dotnet/blob/main/CHANGELOG.md — engine lineage: https://github.com/markmario/jackcess-dotnet</PackageReleaseNotes>
+    <PackageReleaseNotes>4.0 integrates markmario/jackcess-dotnet (https://github.com/markmario/jackcess-dotnet) as the engine while keeping JackcessDotNet APIs. README and NOTICE in the package describe lineage. Changelog: https://github.com/mehran-ghanizadeh/jackcess-dotnet/blob/main/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

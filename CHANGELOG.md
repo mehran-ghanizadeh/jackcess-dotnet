@@ -4,6 +4,30 @@ All notable changes to JackcessDotNet are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+Engine lineage from 4.0 onward: [`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet)
+(packages as **Jackcess.Net** on NuGet). This package remains **JackcessDotNet**.
+
+## [4.0.0-preview.2] — 2026-12-19
+
+### Changed
+
+- NuGet **Description**, **Release Notes**, **NOTICE**, and packed **README** document
+  integration with [markmario/jackcess-dotnet](https://github.com/markmario/jackcess-dotnet)
+  and the distinction from the **Jackcess.Net** package id.
+
+## [4.0.0-preview.1] — 2026-12-19
+
+### Added
+
+- Integrated the markmario **jackcess-dotnet** 2.x codebase with this repository's
+  **JackcessDotNet** legacy API (`ImportOptions.TreatNullAsBlank`, `Database.ListTables`,
+  `DatabaseExporter.ExportToDataTable` / `ExportToDataSet`, `JetVersion` on `Create`/`Open`,
+  `Table.ReadAllRows`, and related helpers).
+
+### Changed
+
+- Package targets `net10.0`, `net48`, and `netstandard2.0`.
+
 ## [3.1.0]
 
 ### Added
