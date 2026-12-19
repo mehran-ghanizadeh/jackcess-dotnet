@@ -1,0 +1,16 @@
+#nullable enable
+JackcessDotNet.Database.ListTables(bool includeSystem = false) -> System.Collections.Generic.IReadOnlyList<string!>!
+static JackcessDotNet.Database.Create(string! path, JackcessDotNet.JetVersion version) -> JackcessDotNet.Database!
+static JackcessDotNet.Database.Open(string! path, JackcessDotNet.JetVersion version) -> JackcessDotNet.Database!
+static JackcessDotNet.DatabaseExporter.ExportToDataSet(this JackcessDotNet.Database! database, bool includeSystem) -> System.Data.DataSet!
+static JackcessDotNet.DatabaseExporter.ExportToDataTable(this JackcessDotNet.Database! database, string! tableName) -> System.Data.DataTable!
+JackcessDotNet.ImportOptions.TreatNullAsBlank.get -> bool
+JackcessDotNet.ImportOptions.TreatNullAsBlank.set -> void
+JackcessDotNet.JetVersion
+JackcessDotNet.JetVersion.Jet12 = 2 -> JackcessDotNet.JetVersion
+JackcessDotNet.JetVersion.Jet14 = 3 -> JackcessDotNet.JetVersion
+JackcessDotNet.JetVersion.Jet16 = 4 -> JackcessDotNet.JetVersion
+JackcessDotNet.JetVersion.Jet17 = 5 -> JackcessDotNet.JetVersion
+JackcessDotNet.JetVersion.Jet3 = 0 -> JackcessDotNet.JetVersion
+JackcessDotNet.JetVersion.Jet4 = 1 -> JackcessDotNet.JetVersion
+JackcessDotNet.Table.ReadAllRows() -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.Row!>!

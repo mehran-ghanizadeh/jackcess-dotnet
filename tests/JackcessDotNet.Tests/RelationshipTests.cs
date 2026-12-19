@@ -1,6 +1,5 @@
 using System.IO;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace JackcessDotNet.Tests;
 
@@ -9,11 +8,8 @@ public sealed class RelationshipTests
     private readonly ITestOutputHelper _output;
     public RelationshipTests(ITestOutputHelper output) => _output = output;
 
-    private static string? CorpusRoot()
-    {
-        const string root = @"D:/Projects/jackcess-jackcess-5.0.0/src/test/resources/data";
-        return Directory.Exists(root) ? root : null;
-    }
+    // Corpus lives in-repo under tests/corpus; TestCorpus is the one resolver.
+    private static string? CorpusRoot() => TestCorpus.Root;
 
     [Fact]
     public void GetRelationships_FreshDb_IsEmptyOrEmptyEnough()
@@ -23,7 +19,7 @@ public sealed class RelationshipTests
         string path = Path.Combine(Path.GetTempPath(), $"rel_{Guid.NewGuid():N}.mdb");
         try
         {
-            using var db = Database.Create(path, JetVersion.Jet4);
+            using var db = Database.Create(path, FileFormat.Access2000);
             Assert.Empty(db.GetRelationships());
         }
         finally
@@ -53,10 +49,11 @@ public sealed class RelationshipTests
         // Sanity: each relationship has at least one column pair with non-empty endpoints.
         foreach (var r in rels)
         {
-            Assert.False(string.IsNullOrEmpty(r.FromTable));
-            Assert.False(string.IsNullOrEmpty(r.ToTable));
-            Assert.True(r.ColumnPairs.Count > 0);
-            foreach (var (from, to) in r.ColumnPairs)
+            Assert.False(string.IsNullOrEmpty(r.FromTableName));
+            Assert.False(string.IsNullOrEmpty(r.ToTableName));
+            Assert.True(r.FromColumnNames.Count > 0);
+            Assert.Equal(r.FromColumnNames.Count, r.ToColumnNames.Count);
+            foreach (var (from, to) in r.FromColumnNames.Zip(r.ToColumnNames))
             {
                 Assert.False(string.IsNullOrEmpty(from));
                 Assert.False(string.IsNullOrEmpty(to));

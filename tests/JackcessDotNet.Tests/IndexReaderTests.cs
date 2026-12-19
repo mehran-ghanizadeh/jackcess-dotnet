@@ -1,6 +1,5 @@
 using System.IO;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace JackcessDotNet.Tests;
 
@@ -15,9 +14,12 @@ public sealed class IndexReaderTests
     private readonly ITestOutputHelper _output;
     public IndexReaderTests(ITestOutputHelper output) => _output = output;
 
+    // Corpus lives in-repo under tests/corpus; TestCorpus is the one resolver.
+    private static string? CorpusRoot() => TestCorpus.Root;
+
     public static IEnumerable<object[]> CorpusFiles()
     {
-        string? root = CorpusPath.Resolve();
+        string? root = CorpusRoot();
         if (root is null) yield break;
         foreach (var ver in new[] { "V2000", "V2003" })
         {
@@ -40,7 +42,7 @@ public sealed class IndexReaderTests
         using var db = Database.Open(path);
         int totalProbes = 0;
 
-        foreach (string tableName in db.ListTables(includeSystem: false))
+        foreach (string tableName in db.GetTableNames())
         {
             var table = db.GetTable(tableName);
 
@@ -49,13 +51,13 @@ public sealed class IndexReaderTests
                 if (ix.Columns.Count != 1) continue;
                 if (ix.RootPageNumber <= 0) continue;
                 var dt = ix.Columns[0].Column.DataType;
-                if (dt is not (DataType.Byte or DataType.Int or DataType.Long)) continue;
+                if (dt is not (DataType.Byte or DataType.Int16 or DataType.Int32)) continue;
 
                 string keyCol = ix.Columns[0].Column.Name;
 
                 // Ground truth via table scan.
                 var byKey = new Dictionary<int, Row>();
-                foreach (var r in table.NewCursor())
+                foreach (var r in table.CreateCursor())
                 {
                     if (!r.TryGetValue(keyCol, out var raw) || raw is null) continue;
                     int k;
@@ -64,7 +66,7 @@ public sealed class IndexReaderTests
                 }
                 if (byKey.Count == 0) continue;
 
-                var cursor = table.NewIndexCursor();
+                var cursor = table.CreateIndexCursor(ix.Name);
                 int probesThisIndex = 0;
                 foreach (var (key, expected) in byKey)
                 {
@@ -88,7 +90,7 @@ public sealed class IndexReaderTests
 
     /// <summary>
     /// Same shape as the integer test above, but probes Text-keyed single-column indexes.
-    /// Exercises GeneralLegacyIndexCodes against real Access-encoded entries.
+    /// Exercises TextIndexCodes.GeneralLegacy against real Access-encoded entries.
     /// </summary>
     [Theory]
     [MemberData(nameof(CorpusFiles))]
@@ -97,7 +99,7 @@ public sealed class IndexReaderTests
         using var db = Database.Open(path);
         int totalProbes = 0;
 
-        foreach (string tableName in db.ListTables(includeSystem: false))
+        foreach (string tableName in db.GetTableNames())
         {
             var table = db.GetTable(tableName);
 
@@ -110,7 +112,7 @@ public sealed class IndexReaderTests
                 string keyCol = ix.Columns[0].Column.Name;
 
                 var byKey = new Dictionary<string, Row>();
-                foreach (var r in table.NewCursor())
+                foreach (var r in table.CreateCursor())
                 {
                     if (!r.TryGetValue(keyCol, out var raw) || raw is null) continue;
                     string k = raw.ToString() ?? "";
@@ -120,7 +122,7 @@ public sealed class IndexReaderTests
 
                 // Cap per-index probes to keep the suite fast — some test tables
                 // have 66k+ rows and a linear scan inside the verifier per lookup is O(n²).
-                var cursor = table.NewIndexCursor();
+                var cursor = table.CreateIndexCursor(ix.Name);
                 int probesThisIndex = 0;
                 int hits = 0;
                 int cap = 0;
@@ -132,7 +134,9 @@ public sealed class IndexReaderTests
                     probesThisIndex++;
                     totalProbes++;
                     if (found is null) continue;   // not asserting — text path has known gaps
-                    Assert.Equal(expected[keyCol]!.ToString(), found[keyCol]!.ToString());
+                    // The row found is the first whose text is equal as the index's sort order has it.
+                    Assert.True(ValueMatch.Matches(ix.Columns[0].Column, found[keyCol], expected[keyCol]),
+                        $"'{found[keyCol]}' was found for '{expected[keyCol]}'");
                 }
                 _output.WriteLine(
                     $"{version}/{filename}/{tableName}/{ix.Name} ({keyCol}): {hits}/{probesThisIndex} text lookups hit");
@@ -146,16 +150,16 @@ public sealed class IndexReaderTests
     /// <summary>
     /// Composite-key probe: for each multi-column index in the file (PK or secondary),
     /// pulls the ground-truth row → entry-tuple map via scan and asserts that
-    /// IndexCursor.FindRowByEntry returns the same row when given the tuple.
+    /// IndexCursor.FindRowByKey returns the same row when given the tuple.
     /// </summary>
     [Theory]
     [MemberData(nameof(CorpusFiles))]
-    public void FindRowByEntry_OnCorpusFile_AgreesWithTableScan(string version, string filename, string path)
+    public void FindRowByKey_OnCorpusFile_AgreesWithTableScan(string version, string filename, string path)
     {
         using var db = Database.Open(path);
         int totalProbes = 0;
 
-        foreach (string tableName in db.ListTables(includeSystem: false))
+        foreach (string tableName in db.GetTableNames())
         {
             var table = db.GetTable(tableName);
 
@@ -169,7 +173,7 @@ public sealed class IndexReaderTests
                 foreach (var c in ix.Columns)
                 {
                     var dt = c.Column.DataType;
-                    if (dt is not (DataType.Byte or DataType.Int or DataType.Long or DataType.Text))
+                    if (dt is not (DataType.Byte or DataType.Int16 or DataType.Int32 or DataType.Text))
                     {
                         allOk = false; break;
                     }
@@ -177,7 +181,7 @@ public sealed class IndexReaderTests
                 if (!allOk) continue;
 
                 var probes = new List<(object?[] entry, Row expected)>();
-                foreach (var r in table.NewCursor())
+                foreach (var r in table.CreateCursor())
                 {
                     var entry = new object?[ix.Columns.Count];
                     bool complete = true;
@@ -194,11 +198,11 @@ public sealed class IndexReaderTests
                 }
                 if (probes.Count == 0) continue;
 
-                var cursor = new CursorBuilder(table).WithIndex(ix.Name).ToIndexCursor();
+                var cursor = table.CreateIndexCursor(ix.Name);
                 int hits = 0;
                 foreach (var (entry, expected) in probes)
                 {
-                    var found = cursor.FindRowByEntry(entry!);
+                    var found = cursor.FindRowByKey(entry!);
                     if (found is null) continue;
                     hits++;
                     // Verify the matched row's first column agrees with the expected row.

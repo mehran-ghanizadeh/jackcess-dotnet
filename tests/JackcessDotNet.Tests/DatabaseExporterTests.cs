@@ -20,24 +20,24 @@ public sealed class DatabaseExporterTests : IDisposable
     // ── DataTable ────────────────────────────────────────────────────────────
 
     [Fact]
-    public void ExportToDataTable_BasicRoundTrip()
+    public void ToDataTable_BasicRoundTrip()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Customers", new[]
             {
-                new ColumnBuilder("Id",      DataType.Long ).Build(),
-                new ColumnBuilder("Name",    DataType.Text ).MaxLength(50).Build(),
-                new ColumnBuilder("Joined",  DataType.ShortDateTime).Build(),
-                new ColumnBuilder("Balance", DataType.Money).Build(),
-                new ColumnBuilder("Active",  DataType.Boolean).Build(),
+                new ColumnDefinition("Id",      DataType.Int32 ),
+                new ColumnDefinition("Name",    DataType.Text ) { MaxLength = 50 },
+                new ColumnDefinition("Joined",  DataType.DateTime),
+                new ColumnDefinition("Balance", DataType.Currency),
+                new ColumnDefinition("Active",  DataType.Boolean),
             }, primaryKey: "Id");
             t.Insert(new Row { ["Id"] = 1, ["Name"] = "Alice", ["Joined"] = new DateTime(2024, 1, 1), ["Balance"] = 100.50m, ["Active"] = true  });
             t.Insert(new Row { ["Id"] = 2, ["Name"] = "Bob",   ["Joined"] = new DateTime(2024, 2, 1), ["Balance"] =  -5.00m, ["Active"] = false });
         }
 
         using var reopen = Database.Open(_path);
-        DataTable dt = reopen.ExportToDataTable("Customers");
+        DataTable dt = reopen.GetTable("Customers").ToDataTable();
 
         Assert.Equal("Customers", dt.TableName);
         Assert.Equal(5, dt.Columns.Count);
@@ -65,41 +65,96 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToDataTable_NullValues_BecomeDBNull()
+    public void ToDataTable_NullValues_BecomeDBNull()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Things", new[]
             {
-                new ColumnBuilder("Id",   DataType.Long).Build(),
-                new ColumnBuilder("Note", DataType.Text).MaxLength(50).Build(),
+                new ColumnDefinition("Id",   DataType.Int32),
+                new ColumnDefinition("Note", DataType.Text) { MaxLength = 50 },
             });
             t.Insert(new Row { ["Id"] = 1, ["Note"] = null  });
             t.Insert(new Row { ["Id"] = 2, ["Note"] = "Hi"  });
         }
 
         using var reopen = Database.Open(_path);
-        var dt = reopen.ExportToDataTable("Things");
+        var dt = reopen.GetTable("Things").ToDataTable();
         var rows = dt.Rows.Cast<DataRow>().OrderBy(r => (int)r["Id"]).ToList();
         Assert.Equal(DBNull.Value, rows[0]["Note"]);
         Assert.Equal("Hi",         rows[1]["Note"]);
     }
 
+    // A complex column - here version history, a multi-value field and an attachment - reads as null however its
+    // table is read, and exports as a column of object holding DBNull (#152). The number each row holds for it is
+    // still read where the library needs it: Access gives each row one, the same in each of its complex columns.
+    [Theory]
+    [InlineData("V2007", "complexDataV2007.accdb")]
+    [InlineData("V2010", "complexDataV2010.accdb")]
+    public void A_complex_column_reads_as_null_and_exports_as_a_column_of_object(string version, string file)
+    {
+        string source = TestCorpus.File(version, file) ?? throw new FileNotFoundException($"{file} is not in the corpus.");
+        using var db = Database.Open(source, new DatabaseOpenOptions { ReadOnly = true });
+        var table = db.GetTable("Table1");
+        var complex = table.Columns.Where(c => c.DataType == DataType.Complex).ToList();
+        Assert.Equal(3, complex.Count);
+
+        void AllNull(IEnumerable<Row> rows, string how)
+        {
+            var read = rows.ToList();
+            Assert.True(read.Count == 4, how);
+            foreach (var row in read)
+                foreach (var column in complex)
+                {
+                    Assert.True(row.TryGetValue(column.Name, out var value), how);
+                    Assert.True(value is null, $"{how}: {column.Name} read as {value}");
+                }
+        }
+        AllNull(table.Rows, "Rows");
+        AllNull(table.CreateCursor(), "a cursor");
+        AllNull(table.CreateIndexCursor(), "a cursor over the primary key");
+        foreach (var column in complex)
+            AllNull(table.CreateIndexCursor(table.Indexes.Single(ix => ix.Columns.Single().Column.Name == column.Name).Name), $"a cursor over {column.Name}'s index");
+        var found = table.FindRowByPrimaryKey("row3");
+        Assert.NotNull(found);
+        Assert.All(complex, c => Assert.Null(found![c.Name]));
+
+        var exported = table.ToDataTable();
+        foreach (var column in complex)
+        {
+            Assert.Equal(typeof(object), exported.Columns[column.Name]!.DataType);
+            Assert.All(exported.Rows.Cast<DataRow>(), r => Assert.Equal(DBNull.Value, r[column.Name]));
+        }
+
+        // The number stored: the rows were given 1 to 4, each the same in all three columns.
+        var decoder = new RowDecoder(db.File.Format, table.Columns);
+        var stored = new List<int?>();
+        byte[] map = db.File.ReadPage(table.Definition.UmapPageNumber);
+        foreach (int page in UsageMap.GetOwnedPages(map, table.Definition.OwnedPagesRow, db.File.Format, db.File))
+        {
+            byte[] bytes = db.File.ReadPage(page);
+            for (int r = 0; r < Util.ByteUtil.GetShort(bytes, db.File.Format.OffsetDataNumRows); r++)
+                if (DataRows.Read(db.File, bytes, r) is { } rowBytes)
+                    stored.Add(Assert.Single(complex.Select(c => decoder.ComplexValueId(rowBytes, c)).Distinct()));
+        }
+        Assert.Equal(new int?[] { 1, 2, 3, 4 }, stored.OrderBy(n => n));
+    }
+
     // ── DataSet ──────────────────────────────────────────────────────────────
 
     [Fact]
-    public void ExportToDataSet_ReturnsAllUserTables()
+    public void ToDataSet_ReturnsAllUserTables()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
-            db.CreateTable("A", new[] { new ColumnBuilder("X", DataType.Long).Build() })
+            db.CreateTable("A", new[] { new ColumnDefinition("X", DataType.Int32) })
               .Insert(new Row { ["X"] = 1 });
-            db.CreateTable("B", new[] { new ColumnBuilder("Y", DataType.Text).MaxLength(20).Build() })
+            db.CreateTable("B", new[] { new ColumnDefinition("Y", DataType.Text) { MaxLength = 20 } })
               .Insert(new Row { ["Y"] = "hi" });
         }
 
         using var reopen = Database.Open(_path);
-        DataSet ds = reopen.ExportToDataSet();
+        DataSet ds = reopen.ToDataSet();
 
         Assert.Equal(2, ds.Tables.Count);
         Assert.NotNull(ds.Tables["A"]);
@@ -109,13 +164,13 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToDataSet_SystemTablesExcludedByDefault()
+    public void ToDataSet_SystemTablesExcludedByDefault()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
-            db.CreateTable("UserT", new[] { new ColumnBuilder("X", DataType.Long).Build() });
+        using (var db = Database.Create(_path, FileFormat.Access2000))
+            db.CreateTable("UserT", new[] { new ColumnDefinition("X", DataType.Int32) });
 
         using var reopen = Database.Open(_path);
-        var ds = reopen.ExportToDataSet();
+        var ds = reopen.ToDataSet();
         Assert.All(ds.Tables.Cast<DataTable>(),
                    dt => Assert.DoesNotContain("MSys", dt.TableName));
     }
@@ -132,24 +187,24 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_BasicRoundTrip()
+    public void ReadRows_BasicRoundTrip()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("CustomerPoco", new[]
             {
-                new ColumnBuilder("Id",       DataType.Long).Build(),
-                new ColumnBuilder("Name",     DataType.Text).MaxLength(50).Build(),
-                new ColumnBuilder("Joined",   DataType.ShortDateTime).Build(),
-                new ColumnBuilder("Balance",  DataType.Money).Build(),
-                new ColumnBuilder("IsActive", DataType.Boolean).Build(),
+                new ColumnDefinition("Id",       DataType.Int32),
+                new ColumnDefinition("Name",     DataType.Text) { MaxLength = 50 },
+                new ColumnDefinition("Joined",   DataType.DateTime),
+                new ColumnDefinition("Balance",  DataType.Currency),
+                new ColumnDefinition("IsActive", DataType.Boolean),
             });
             t.Insert(new Row { ["Id"] = 1, ["Name"] = "Ann", ["Joined"] = new DateTime(2024,1,1), ["Balance"] = 10m,  ["IsActive"] = true  });
             t.Insert(new Row { ["Id"] = 2, ["Name"] = "Bo",  ["Joined"] = new DateTime(2024,2,1), ["Balance"] = -5m,  ["IsActive"] = false });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<CustomerPoco>().OrderBy(c => c.Id).ToList();
+        var saved = reopen.GetTable(nameof(CustomerPoco)).ReadRows<CustomerPoco>().OrderBy(c => c.Id).ToList();
         Assert.Equal(2, saved.Count);
         Assert.Equal("Ann", saved[0].Name);
         Assert.Equal(new DateTime(2024,1,1), saved[0].Joined);
@@ -159,31 +214,16 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_DefaultsToTypeName_WhenTableNameOmitted()
+    public void ReadRows_ReadsTheTableItIsCalledOn_WhateverItsName()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
-            db.CreateTable("CustomerPoco", new[]
-            {
-                new ColumnBuilder("Id", DataType.Long).Build()
-            }).Insert(new Row { ["Id"] = 42 });
-
-        using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<CustomerPoco>().ToList();
-        Assert.Single(saved);
-        Assert.Equal(42, saved[0].Id);
-    }
-
-    [Fact]
-    public void ExportToCollection_ExplicitTableName_OverridesTypeName()
-    {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
             db.CreateTable("OtherName", new[]
             {
-                new ColumnBuilder("Id", DataType.Long).Build()
+                new ColumnDefinition("Id", DataType.Int32)
             }).Insert(new Row { ["Id"] = 7 });
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<CustomerPoco>("OtherName").ToList();
+        var saved = reopen.GetTable("OtherName").ReadRows<CustomerPoco>().ToList();
         Assert.Equal(7, saved.Single().Id);
     }
 
@@ -200,21 +240,21 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_RespectsColumnAndNotMapped_AndExtraPropertyStaysDefault()
+    public void ReadRows_RespectsColumnAndNotMapped_AndExtraPropertyStaysDefault()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Renamed", new[]
             {
-                new ColumnBuilder("CustomerKey", DataType.Long).Build(),
-                new ColumnBuilder("Name",        DataType.Text).MaxLength(50).Build(),
-                new ColumnBuilder("ExtraIgnored",DataType.Text).MaxLength(50).Build(), // column not on POCO
+                new ColumnDefinition("CustomerKey", DataType.Int32),
+                new ColumnDefinition("Name",        DataType.Text) { MaxLength = 50 },
+                new ColumnDefinition("ExtraIgnored",DataType.Text) { MaxLength = 50 }, // column not on POCO
             });
             t.Insert(new Row { ["CustomerKey"] = 5, ["Name"] = "X", ["ExtraIgnored"] = "noise" });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<RenamedColumnPoco>("Renamed").Single();
+        var saved = reopen.GetTable("Renamed").ReadRows<RenamedColumnPoco>().Single();
 
         Assert.Equal(5,    saved.Key);
         Assert.Equal("X",  saved.Name);
@@ -232,23 +272,23 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_NullableProperties_RoundTrip()
+    public void ReadRows_NullableProperties_RoundTrip()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("NullableValuesPoco", new[]
             {
-                new ColumnBuilder("Id",      DataType.Long).Build(),
-                new ColumnBuilder("OptInt",  DataType.Long).Build(),
-                new ColumnBuilder("OptDate", DataType.ShortDateTime).Build(),
-                new ColumnBuilder("OptText", DataType.Text).MaxLength(50).Build(),
+                new ColumnDefinition("Id",      DataType.Int32),
+                new ColumnDefinition("OptInt",  DataType.Int32),
+                new ColumnDefinition("OptDate", DataType.DateTime),
+                new ColumnDefinition("OptText", DataType.Text) { MaxLength = 50 },
             });
             t.Insert(new Row { ["Id"] = 1, ["OptInt"] = 42, ["OptDate"] = new DateTime(2024,1,1), ["OptText"] = "hi"  });
             t.Insert(new Row { ["Id"] = 2, ["OptInt"] = null, ["OptDate"] = null, ["OptText"] = null });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<NullableValuesPoco>().OrderBy(c => c.Id).ToList();
+        var saved = reopen.GetTable(nameof(NullableValuesPoco)).ReadRows<NullableValuesPoco>().OrderBy(c => c.Id).ToList();
         Assert.Equal(42,  saved[0].OptInt);
         Assert.Equal("hi", saved[0].OptText);
         Assert.Null(saved[1].OptInt);
@@ -264,21 +304,21 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_EnumProperty_ReadFromLongColumn()
+    public void ReadRows_EnumProperty_ReadFromLongColumn()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("EnumPoco", new[]
             {
-                new ColumnBuilder("Id",   DataType.Long).Build(),
-                new ColumnBuilder("Kind", DataType.Long).Build(),
+                new ColumnDefinition("Id",   DataType.Int32),
+                new ColumnDefinition("Kind", DataType.Int32),
             });
             t.Insert(new Row { ["Id"] = 1, ["Kind"] = (int)Kind.Beta  });
             t.Insert(new Row { ["Id"] = 2, ["Kind"] = (int)Kind.Gamma });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<EnumPoco>().OrderBy(c => c.Id).ToList();
+        var saved = reopen.GetTable(nameof(EnumPoco)).ReadRows<EnumPoco>().OrderBy(c => c.Id).ToList();
         Assert.Equal(Kind.Beta,  saved[0].Kind);
         Assert.Equal(Kind.Gamma, saved[1].Kind);
     }
@@ -290,40 +330,40 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_DateTimeOffsetProperty_GetsUtcDateTime()
+    public void ReadRows_DateTimeOffsetProperty_GetsUtcDateTime()
     {
         var stored = new DateTime(2024, 7, 4, 12, 0, 0, DateTimeKind.Unspecified);
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("DateTimeOffsetPoco", new[]
             {
-                new ColumnBuilder("Id",   DataType.Long).Build(),
-                new ColumnBuilder("When", DataType.ShortDateTime).Build(),
+                new ColumnDefinition("Id",   DataType.Int32),
+                new ColumnDefinition("When", DataType.DateTime),
             });
             t.Insert(new Row { ["Id"] = 1, ["When"] = stored });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<DateTimeOffsetPoco>().Single();
+        var saved = reopen.GetTable(nameof(DateTimeOffsetPoco)).ReadRows<DateTimeOffsetPoco>().Single();
         Assert.Equal(stored, saved.When.UtcDateTime);
         Assert.Equal(TimeSpan.Zero, saved.When.Offset);
     }
 
     [Fact]
-    public void ExportToCollection_IsLazy_AndCanBeStoppedEarly()
+    public void ReadRows_IsLazy_AndCanBeStoppedEarly()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("CustomerPoco", new[]
             {
-                new ColumnBuilder("Id", DataType.Long).Build()
+                new ColumnDefinition("Id", DataType.Int32)
             });
             for (int i = 1; i <= 100; i++)
                 t.Insert(new Row { ["Id"] = i });
         }
 
         using var reopen = Database.Open(_path);
-        var firstThree = reopen.ExportToCollection<CustomerPoco>().Take(3).ToList();
+        var firstThree = reopen.GetTable(nameof(CustomerPoco)).ReadRows<CustomerPoco>().Take(3).ToList();
         Assert.Equal(3, firstThree.Count);
         Assert.Equal(1, firstThree[0].Id);
     }
@@ -349,22 +389,22 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_NonStringColumns_ReadIntoStringProperties()
+    public void ReadRows_NonStringColumns_ReadIntoStringProperties()
     {
         // Schema has typed columns; the POCO has only string props. The
         // exporter must call ToString() to bridge each value.
         var ts     = new DateTime(2024, 7, 4, 12, 0, 0, DateTimeKind.Unspecified);
         var marker = new Guid("11111111-2222-3333-4444-555555555555");
 
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("StringEverywherePoco", new[]
             {
-                new ColumnBuilder("Id",     DataType.Long).Build(),
-                new ColumnBuilder("Score",  DataType.Double).Build(),
-                new ColumnBuilder("When",   DataType.ShortDateTime).Build(),
-                new ColumnBuilder("Flag",   DataType.Boolean).Build(),
-                new ColumnBuilder("Marker", DataType.Guid).Build(),
+                new ColumnDefinition("Id",     DataType.Int32),
+                new ColumnDefinition("Score",  DataType.Double),
+                new ColumnDefinition("When",   DataType.DateTime),
+                new ColumnDefinition("Flag",   DataType.Boolean),
+                new ColumnDefinition("Marker", DataType.Guid),
             });
             t.Insert(new Row
             {
@@ -377,7 +417,7 @@ public sealed class DatabaseExporterTests : IDisposable
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<StringEverywherePoco>().Single();
+        var saved = reopen.GetTable(nameof(StringEverywherePoco)).ReadRows<StringEverywherePoco>().Single();
 
         Assert.Equal("7",          saved.Id);
         Assert.Equal((3.14).ToString(System.Globalization.CultureInfo.CurrentCulture), saved.Score);
@@ -396,11 +436,11 @@ public sealed class DatabaseExporterTests : IDisposable
             new FullRoundTripPoco { Id = 3, Label = "tre", Score = 9.99, When = new DateTime(2024,3,3), Flag = true  },
         };
 
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
             db.ImportTable(original);
 
         using var reopen = Database.Open(_path);
-        var back = reopen.ExportToCollection<FullRoundTripPoco>().OrderBy(c => c.Id).ToList();
+        var back = reopen.GetTable(nameof(FullRoundTripPoco)).ReadRows<FullRoundTripPoco>().OrderBy(c => c.Id).ToList();
         Assert.Equal(3, back.Count);
         for (int i = 0; i < original.Length; i++)
         {
@@ -415,90 +455,90 @@ public sealed class DatabaseExporterTests : IDisposable
     // ── Schema-level coverage ────────────────────────────────────────────────
 
     [Fact]
-    public void ExportToDataTable_TableWithoutPK_HasNoDataTablePK()
+    public void ToDataTable_TableWithoutPK_HasNoDataTablePK()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             db.CreateTable("NoPK", new[]
             {
-                new ColumnBuilder("X", DataType.Long).Build(),
+                new ColumnDefinition("X", DataType.Int32),
             }).Insert(new Row { ["X"] = 1 });
         }
 
         using var reopen = Database.Open(_path);
-        var dt = reopen.ExportToDataTable("NoPK");
+        var dt = reopen.GetTable("NoPK").ToDataTable();
         Assert.Empty(dt.PrimaryKey);
     }
 
     [Fact]
-    public void ExportToDataTable_ColumnOrderingMatchesAccessTable()
+    public void ToDataTable_ColumnOrderingMatchesAccessTable()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             db.CreateTable("Ordered", new[]
             {
-                new ColumnBuilder("Charlie", DataType.Text).MaxLength(10).Build(),
-                new ColumnBuilder("Alpha",   DataType.Long).Build(),
-                new ColumnBuilder("Bravo",   DataType.Boolean).Build(),
+                new ColumnDefinition("Charlie", DataType.Text) { MaxLength = 10 },
+                new ColumnDefinition("Alpha",   DataType.Int32),
+                new ColumnDefinition("Bravo",   DataType.Boolean),
             });
         }
 
         using var reopen = Database.Open(_path);
-        var dt = reopen.ExportToDataTable("Ordered");
+        var dt = reopen.GetTable("Ordered").ToDataTable();
         Assert.Equal(new[] { "Charlie", "Alpha", "Bravo" },
                      dt.Columns.Cast<DataColumn>().Select(c => c.ColumnName));
     }
 
     [Fact]
-    public void ExportToDataSet_IncludeSystem_BringsBackMSysTables()
+    public void ToDataTable_ReadsASystemTable()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
-            db.CreateTable("U", new[] { new ColumnBuilder("X", DataType.Long).Build() });
+        using (var db = Database.Create(_path, FileFormat.Access2000))
+            db.CreateTable("U", new[] { new ColumnDefinition("X", DataType.Int32) });
 
         using var reopen = Database.Open(_path);
-        var ds = reopen.ExportToDataSet(includeSystem: true);
-        Assert.Contains(ds.Tables.Cast<DataTable>(),
-                        dt => dt.TableName.StartsWith("MSys", StringComparison.Ordinal));
+        var dt = reopen.GetTable("MSysObjects").ToDataTable();
+        Assert.Equal("MSysObjects", dt.TableName);
+        Assert.Contains(dt.Rows.Cast<DataRow>(), row => "U".Equals(row["Name"]));
     }
 
     // ── Data-type round-trip coverage ────────────────────────────────────────
 
     [Fact]
-    public void ExportToDataTable_MemoColumn_LandsAsStringWithLargeValue()
+    public void ToDataTable_MemoColumn_LandsAsStringWithLargeValue()
     {
         string big = new string('m', 1000);
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Memos", new[]
             {
-                new ColumnBuilder("Id",   DataType.Long).Build(),
-                new ColumnBuilder("Body", DataType.Memo).Build(),
+                new ColumnDefinition("Id",   DataType.Int32),
+                new ColumnDefinition("Body", DataType.Memo),
             });
             t.Insert(new Row { ["Id"] = 1, ["Body"] = big });
         }
 
         using var reopen = Database.Open(_path);
-        var dt = reopen.ExportToDataTable("Memos");
+        var dt = reopen.GetTable("Memos").ToDataTable();
         Assert.Equal(typeof(string), dt.Columns["Body"]!.DataType);
         Assert.Equal(big, dt.Rows[0]["Body"]);
     }
 
     [Fact]
-    public void ExportToDataTable_BinaryColumn_LandsAsByteArray()
+    public void ToDataTable_BinaryColumn_LandsAsByteArray()
     {
         var blob = new byte[] { 1, 2, 3, 4, 5 };
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Blobs", new[]
             {
-                new ColumnBuilder("Id",  DataType.Long).Build(),
-                new ColumnBuilder("Raw", DataType.Binary).WithLength(50).Build(),
+                new ColumnDefinition("Id",  DataType.Int32),
+                new ColumnDefinition("Raw", DataType.Binary) { MaxLength = 50 },
             });
             t.Insert(new Row { ["Id"] = 1, ["Raw"] = blob });
         }
 
         using var reopen = Database.Open(_path);
-        var dt = reopen.ExportToDataTable("Blobs");
+        var dt = reopen.GetTable("Blobs").ToDataTable();
         Assert.Equal(typeof(byte[]), dt.Columns["Raw"]!.DataType);
         var read = (byte[])dt.Rows[0]["Raw"];
         Assert.Equal(blob.Length, read.Length);
@@ -514,20 +554,20 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_WidensIntoLargerPropertyTypes()
+    public void ReadRows_WidensIntoLargerPropertyTypes()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("WidenedPoco", new[]
             {
-                new ColumnBuilder("BigId",  DataType.Long).Build(),
-                new ColumnBuilder("Amount", DataType.Money).Build(),
+                new ColumnDefinition("BigId",  DataType.Int32),
+                new ColumnDefinition("Amount", DataType.Currency),
             });
             t.Insert(new Row { ["BigId"] = 42, ["Amount"] = 1234.56m });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<WidenedPoco>().Single();
+        var saved = reopen.GetTable(nameof(WidenedPoco)).ReadRows<WidenedPoco>().Single();
         Assert.Equal(42L,        saved.BigId);
         Assert.Equal(1234.56,    saved.Amount, 4);   // tolerance for double<->decimal
     }
@@ -539,20 +579,20 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_ReadOnlyProperty_IsSkipped()
+    public void ReadRows_ReadOnlyProperty_IsSkipped()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("ReadOnlyPropertyPoco", new[]
             {
-                new ColumnBuilder("Id",       DataType.Long).Build(),
-                new ColumnBuilder("Greeting", DataType.Text).MaxLength(20).Build(),
+                new ColumnDefinition("Id",       DataType.Int32),
+                new ColumnDefinition("Greeting", DataType.Text) { MaxLength = 20 },
             });
             t.Insert(new Row { ["Id"] = 1, ["Greeting"] = "ignored" });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<ReadOnlyPropertyPoco>().Single();
+        var saved = reopen.GetTable(nameof(ReadOnlyPropertyPoco)).ReadRows<ReadOnlyPropertyPoco>().Single();
         Assert.Equal(1,    saved.Id);
         Assert.Equal("hi", saved.Greeting);   // computed; never set from DB
     }
@@ -564,44 +604,36 @@ public sealed class DatabaseExporterTests : IDisposable
     }
 
     [Fact]
-    public void ExportToCollection_GuidProperty_ParsedFromStringColumn()
+    public void ReadRows_GuidProperty_ParsedFromStringColumn()
     {
         // Synthetic mismatch: column is Text holding a GUID string, property is Guid.
         var g = new Guid("11111111-2222-3333-4444-555555555555");
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("GuidFromStringPoco", new[]
             {
-                new ColumnBuilder("Id",     DataType.Long).Build(),
-                new ColumnBuilder("Marker", DataType.Text).MaxLength(40).Build(),
+                new ColumnDefinition("Id",     DataType.Int32),
+                new ColumnDefinition("Marker", DataType.Text) { MaxLength = 40 },
             });
             t.Insert(new Row { ["Id"] = 1, ["Marker"] = g.ToString() });
         }
 
         using var reopen = Database.Open(_path);
-        var saved = reopen.ExportToCollection<GuidFromStringPoco>().Single();
+        var saved = reopen.GetTable(nameof(GuidFromStringPoco)).ReadRows<GuidFromStringPoco>().Single();
         Assert.Equal(g, saved.Marker);
     }
 
     [Fact]
-    public void ExportToCollection_TableNotFound_Throws()
+    public void ReadRows_NullTable_IsRefusedAtTheCall()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
-            db.CreateTable("Real", new[] { new ColumnBuilder("X", DataType.Long).Build() });
-
-        using var reopen = Database.Open(_path);
-        Assert.Throws<InvalidOperationException>(
-            () => reopen.ExportToCollection<CustomerPoco>("DoesNotExist").ToList());
+        var refused = Assert.Throws<ArgumentNullException>(() => DatabaseExporter.ReadRows<CustomerPoco>(null!));
+        Assert.Equal("table", refused.ParamName);
     }
 
     [Fact]
-    public void ExportToDataTable_TableNotFound_Throws()
+    public void ToDataTable_And_ToDataSet_NullArguments_AreRefusedByName()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
-            db.CreateTable("Real", new[] { new ColumnBuilder("X", DataType.Long).Build() });
-
-        using var reopen = Database.Open(_path);
-        Assert.Throws<InvalidOperationException>(
-            () => reopen.ExportToDataTable("DoesNotExist"));
+        Assert.Equal("table",    Assert.Throws<ArgumentNullException>(() => DatabaseExporter.ToDataTable(null!)).ParamName);
+        Assert.Equal("database", Assert.Throws<ArgumentNullException>(() => DatabaseExporter.ToDataSet(null!)).ParamName);
     }
 }

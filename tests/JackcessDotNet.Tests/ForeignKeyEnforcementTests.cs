@@ -4,8 +4,9 @@ using Xunit;
 namespace JackcessDotNet.Tests;
 
 /// <summary>
-/// Tests for <see cref="Database.EnforceForeignKeys"/> — restrict-only,
-/// insert-time validation against MSysRelationships metadata.
+/// Tests for <see cref="Database.EnforceForeignKeys"/> on insert, against
+/// MSysRelationships metadata. Update, delete and cascades are in
+/// <see cref="ForeignKeyCascadeTests"/>.
 /// Existing relationships in the upstream corpus (Northwind etc.) give us
 /// real FK shapes to test against.
 /// </summary>
@@ -17,10 +18,12 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
     public void Dispose() { if (File.Exists(_path)) File.Delete(_path); }
 
     [Fact]
-    public void EnforceForeignKeys_DefaultsToFalse()
+    public void EnforceForeignKeys_DefaultsToTrue()
     {
-        using var db = Database.Create(_path, JetVersion.Jet4);
-        Assert.False(db.EnforceForeignKeys);
+        using (var db = Database.Create(_path, FileFormat.Access2000))
+            Assert.True(db.EnforceForeignKeys);
+        using (var db = Database.Open(_path))
+            Assert.True(db.EnforceForeignKeys);
     }
 
     [Fact]
@@ -29,17 +32,17 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         // A pristine .mdb created by us has no MSysRelationships rows, so
         // even with enforcement enabled there's nothing to validate. This
         // test confirms the no-relationship case is silently OK.
-        using var db = Database.Create(_path, JetVersion.Jet4);
+        using var db = Database.Create(_path, FileFormat.Access2000);
         db.EnforceForeignKeys = true;
 
         var t = db.CreateTable("Things", new[]
         {
-            new ColumnBuilder("Id",   DataType.Long).Build(),
-            new ColumnBuilder("Name", DataType.Text).MaxLength(50).Build(),
+            new ColumnDefinition("Id",   DataType.Int32),
+            new ColumnDefinition("Name", DataType.Text) { MaxLength = 50 },
         }, primaryKey: "Id");
         t.Insert(new Row { ["Id"] = 1, ["Name"] = "A" });
 
-        Assert.Single(t.ReadAllRows());
+        Assert.Single(t.Rows);
     }
 
     [Fact]
@@ -49,10 +52,9 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         // Products.SupplierID → Suppliers.SupplierID, etc. We open a copy,
         // enable enforcement, and try to insert an Orders row with a bogus
         // CustomerID — should be rejected.
-        const string corpus = @"D:/Projects/jackcess-jackcess-5.0.0/src/test/resources/data";
-        string? nw = Directory.Exists(corpus)
-            ? Directory.EnumerateFiles(corpus, "northwind*.mdb").FirstOrDefault()
-            : null;
+        // Northwind is not in the committed corpus; point JACKCESS_CORPUS_PATH at a
+        // fuller set to exercise these. Absent it, the test is a deliberate no-op.
+        string? nw = TestCorpus.Files("northwind*.mdb", "V2000", "V2003", "V2007").FirstOrDefault();
         if (nw is null) return;
 
         File.Copy(nw, _path, overwrite: true);
@@ -64,9 +66,9 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
 
         // Find any child→parent constraint to attack.
         var rel = rels.First();
-        var (parentCol, childCol) = rel.ColumnPairs[0];
+        var (parentCol, childCol) = (rel.FromColumnNames[0], rel.ToColumnNames[0]);
 
-        var childTable = db.GetTable(rel.ToTable);
+        var childTable = db.GetTable(rel.ToTableName);
         // Build a row carrying obviously-bogus values for the FK columns.
         var bad = new Row();
         foreach (var col in childTable.Columns)
@@ -74,7 +76,7 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         bad[childCol] = SentinelForType(childTable.Columns.First(c =>
             c.Name.Equals(childCol, StringComparison.OrdinalIgnoreCase)).DataType);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => childTable.Insert(bad));
+        var ex = Assert.Throws<ConstraintViolationException>(() => childTable.Insert(bad));
         Assert.Contains("Foreign-key violation", ex.Message);
         Assert.Contains(rel.Name, ex.Message);
     }
@@ -84,10 +86,9 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
     {
         // Opposite of the violation test: pluck a real parent PK value from the
         // parent table and use it in the child — should pass without throwing.
-        const string corpus = @"D:/Projects/jackcess-jackcess-5.0.0/src/test/resources/data";
-        string? nw = Directory.Exists(corpus)
-            ? Directory.EnumerateFiles(corpus, "northwind*.mdb").FirstOrDefault()
-            : null;
+        // Northwind is not in the committed corpus; point JACKCESS_CORPUS_PATH at a
+        // fuller set to exercise these. Absent it, the test is a deliberate no-op.
+        string? nw = TestCorpus.Files("northwind*.mdb", "V2000", "V2003", "V2007").FirstOrDefault();
         if (nw is null) return;
 
         File.Copy(nw, _path, overwrite: true);
@@ -96,15 +97,15 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         if (rels.Count == 0) return;
 
         // Find a single-column relationship we can satisfy easily.
-        var rel = rels.FirstOrDefault(r => r.ColumnPairs.Count == 1);
+        var rel = rels.FirstOrDefault(r => r.FromColumnNames.Count == 1);
         if (rel is null) return;
 
-        var (parentCol, childCol) = rel.ColumnPairs[0];
-        var parentTable = db.GetTable(rel.FromTable);
-        var childTable  = db.GetTable(rel.ToTable);
+        var (parentCol, childCol) = (rel.FromColumnNames[0], rel.ToColumnNames[0]);
+        var parentTable = db.GetTable(rel.FromTableName);
+        var childTable  = db.GetTable(rel.ToTableName);
 
         // Get a known-good parent PK value.
-        object? validParentValue = parentTable.NewCursor()
+        object? validParentValue = parentTable.CreateCursor()
             .Take(1).FirstOrDefault()?.GetValueOrDefault(parentCol);
         if (validParentValue is null) return;
 
@@ -138,10 +139,9 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         // Once disabled, subsequent inserts should NOT validate even if a
         // relationship would have rejected them. Confirms there's no
         // sticky/cached enforcement state.
-        const string corpus = @"D:/Projects/jackcess-jackcess-5.0.0/src/test/resources/data";
-        string? nw = Directory.Exists(corpus)
-            ? Directory.EnumerateFiles(corpus, "northwind*.mdb").FirstOrDefault()
-            : null;
+        // Northwind is not in the committed corpus; point JACKCESS_CORPUS_PATH at a
+        // fuller set to exercise these. Absent it, the test is a deliberate no-op.
+        string? nw = TestCorpus.Files("northwind*.mdb", "V2000", "V2003", "V2007").FirstOrDefault();
         if (nw is null) return;
 
         File.Copy(nw, _path, overwrite: true);
@@ -150,8 +150,8 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         if (rels.Count == 0) return;
 
         var rel = rels.First();
-        var (_, childCol) = rel.ColumnPairs[0];
-        var childTable = db.GetTable(rel.ToTable);
+        string childCol = rel.ToColumnNames[0];
+        var childTable = db.GetTable(rel.ToTableName);
 
         var bad = new Row();
         foreach (var col in childTable.Columns)
@@ -160,7 +160,7 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
             c.Name.Equals(childCol, StringComparison.OrdinalIgnoreCase)).DataType);
 
         db.EnforceForeignKeys = true;
-        Assert.Throws<InvalidOperationException>(() => childTable.Insert(bad));
+        Assert.Throws<ConstraintViolationException>(() => childTable.Insert(bad));
 
         db.EnforceForeignKeys = false;
         // Now the same row goes through (or fails for non-FK reasons).
@@ -183,43 +183,43 @@ public sealed class ForeignKeyEnforcementTests : IDisposable
         // has a relationship via a custom MSysRelationships row — but since
         // we don't write MSysRelationships from this library yet, this test
         // just confirms that EnforceForeignKeys with no rels is a no-op.
-        using var db = Database.Create(_path, JetVersion.Jet4);
+        using var db = Database.Create(_path, FileFormat.Access2000);
         db.EnforceForeignKeys = true;
 
         var t = db.CreateTable("X", new[]
         {
-            new ColumnBuilder("Id",  DataType.Long).Build(),
-            new ColumnBuilder("Ref", DataType.Long).Build(),
+            new ColumnDefinition("Id",  DataType.Int32),
+            new ColumnDefinition("Ref", DataType.Int32),
         }, primaryKey: "Id");
 
         t.Insert(new Row { ["Id"] = 1, ["Ref"] = null });
-        Assert.Single(t.ReadAllRows());
+        Assert.Single(t.Rows);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static object? DummyValueFor(Column col) => col.DataType switch
     {
-        DataType.Long      => 0,
-        DataType.Int       => (short)0,
+        DataType.Int32      => 0,
+        DataType.Int16       => (short)0,
         DataType.Byte      => (byte)0,
         DataType.Double    => 0.0,
-        DataType.Float     => 0.0f,
-        DataType.Money     => 0m,
-        DataType.Numeric   => 0m,
+        DataType.Single     => 0.0f,
+        DataType.Currency     => 0m,
+        DataType.Decimal   => 0m,
         DataType.Boolean   => false,
         DataType.Text      => "",
         DataType.Memo      => "",
         DataType.Binary    => Array.Empty<byte>(),
         DataType.Guid      => Guid.Empty,
-        DataType.ShortDateTime => DateTime.Now,
+        DataType.DateTime => DateTime.Now,
         _                  => null,
     };
 
     private static object SentinelForType(DataType dt) => dt switch
     {
-        DataType.Long => unchecked((int)0xCAFEF00D),
-        DataType.Int  => unchecked((short)0xC0DE),
+        DataType.Int32 => unchecked((int)0xCAFEF00D),
+        DataType.Int16  => unchecked((short)0xC0DE),
         DataType.Text => "[[unmatched-fk-sentinel]]",
         DataType.Guid => new Guid("DEADBEEF-1234-5678-9ABC-DEF012345678"),
         _             => 0xC0FFEE,

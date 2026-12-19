@@ -20,7 +20,7 @@ namespace JackcessDotNet;
 ///   [OffsetNext]    next-page link  (int)
 ///   [OffsetChildTail] child-tail page link (for nodes — points at a "tail" subtree
 ///                   for keys greater than all entry keys on this page)
-///   [OffsetICBC]    compressed-prefix byte count (ushort)
+///   [OffsetICBC]    compressed-prefix byte count (ushort; one byte in Jet3), then the page's level (byte)
 ///   [OffsetEntryMask] entry-mask bitmap (SizeIndexEntryMask bytes). Bit at cumulative
 ///                   byte-position B = an entry boundary at byte (entriesStart + B).
 ///   [entriesStart]  entries packed sequentially; first entry stored full, subsequent
@@ -29,11 +29,6 @@ namespace JackcessDotNet;
 internal sealed class IndexReader
 {
     private const int NoPageSentinel = unchecked((int)0xFFFFFFFFu);
-    private const byte AscStartFlag  = 0x7F;
-    private const byte DescStartFlag = 0x80;
-    private const byte AscNullFlag   = 0x00;
-    private const byte DescNullFlag  = 0xFF;
-
     private readonly PageFile  _file;
     private readonly JetFormat _format;
     private readonly Index     _index;
@@ -50,17 +45,21 @@ internal sealed class IndexReader
     /// <summary>
     /// True when <see cref="FindRowPointers"/> can resolve a key for this index.
     /// Single- and multi-column indexes are supported; each column must be one
-    /// of the encodable types (Byte/Int/Long/Text).
+    /// of the encodable types (Byte/Int16/Int32/Int64/DateTimeExtended/Text), and a Text column must sort in
+    /// an order whose keys this library makes (<see cref="TextIndexCodes.For"/>): a
+    /// key made in one order is not found among keys sorted in another.
     /// </summary>
     public bool CanResolveKey
-        => _index.Columns.Count >= 1 && _index.Columns.All(c => IsSupportedKeyType(c.Column.DataType));
+        => _index.Columns.Count >= 1 && _index.Columns.All(c => CanResolve(c.Column));
 
-    private static bool IsSupportedKeyType(DataType dt)
-        => dt is DataType.Byte or DataType.Int or DataType.Long or DataType.Text;
+    /// <summary>True when a key on <paramref name="column"/> can be made as Access made the index's.</summary>
+    internal static bool CanResolve(Column column)
+        => column.DataType is DataType.Byte or DataType.Int16 or DataType.Int32 or DataType.Int64 or DataType.DateTimeExtended
+        || column.DataType == DataType.Text && TextIndexCodes.For(column.SortOrder) is not null;
 
     /// <summary>
     /// Walks the B-tree rooted at <see cref="Index.RootPageNumber"/> and yields the
-    /// packed rowPtr (pageNumber &lt;&lt; 16 | rowIndex) for every leaf entry whose
+    /// <see cref="RowPointer"/> for every leaf entry whose
     /// key bytes equal those of <paramref name="key"/>. Single-column shortcut.
     /// </summary>
     public IEnumerable<int> FindRowPointers(object key)
@@ -75,32 +74,17 @@ internal sealed class IndexReader
         if (!CanResolveKey) yield break;
         if (keys.Length != _index.Columns.Count) yield break;
 
-        byte[] searchKey = EncodeCompositeKey(keys);
+        // The key Access made for these values: each column's part in its own order and, for text, sort order.
+        byte[] searchKey = IndexKeys.Encode(_index.Columns, keys);
         foreach (int rowPtr in DescendAndCollect(_index.RootPageNumber, searchKey))
             yield return rowPtr;
     }
 
-    private byte[] EncodeCompositeKey(object?[] values)
-    {
-        if (_index.Columns.Count == 1)
-            return EncodeColumnKey(_index.Columns[0], values[0]);
-
-        var segments = new byte[_index.Columns.Count][];
-        int total = 0;
-        for (int i = 0; i < _index.Columns.Count; i++)
-        {
-            segments[i] = EncodeColumnKey(_index.Columns[i], values[i]);
-            total += segments[i].Length;
-        }
-        var result = new byte[total];
-        int pos = 0;
-        for (int i = 0; i < segments.Length; i++)
-        {
-            Array.Copy(segments[i], 0, result, pos, segments[i].Length);
-            pos += segments[i].Length;
-        }
-        return result;
-    }
+    /// <summary>
+    /// As <see cref="FindRowPointersForEntry"/>, for a key already made - or read from the index itself, which is
+    /// how a test walks an index whose keys this library does not make.
+    /// </summary>
+    internal IEnumerable<int> FindRowPointersForKey(byte[] key) => DescendAndCollect(_index.RootPageNumber, key);
 
     // ── Tree walk ────────────────────────────────────────────────────────────
 
@@ -110,15 +94,22 @@ internal sealed class IndexReader
         var page = ReadIndexPage(pageNum);
         if (page.IsLeaf)
         {
-            foreach (var entry in page.Entries)
+            // The rows of one key can run on from the leaf the tree leads to into the leaves after it: an index
+            // that is not unique holds as many entries for a key as rows have it.
+            while (true)
             {
-                int cmp = CompareBytes(entry.KeyBytes, searchKey);
-                if (cmp == 0)
-                    yield return ((entry.RowPage & 0xFFFFFF) << 16) | (entry.RowIndex & 0xFF);
-                else if (cmp > 0)
-                    yield break;   // entries are sorted ASC — no further matches possible
+                foreach (var entry in page.Entries)
+                {
+                    int cmp = CompareBytes(entry.KeyBytes, searchKey);
+                    if (cmp == 0)
+                        yield return RowPointer.Pack(entry.RowPage & RowPointer.MaxPage, entry.RowIndex & 0xFF);
+                    else if (cmp > 0)
+                        yield break;   // entries are sorted ASC — no further matches possible
+                }
+                if (page.NextPage <= 0 || page.NextPage == NoPageSentinel) yield break;
+                page = ReadIndexPage(page.NextPage);
+                if (!page.IsLeaf) yield break;
             }
-            yield break;
         }
 
         // Node page: descend into the FIRST child whose entry.key >= searchKey.
@@ -160,7 +151,7 @@ internal sealed class IndexReader
         int  prev   = ByteUtil.GetInt(buf, _format.OffsetPrevIndexPage);
         int  next   = ByteUtil.GetInt(buf, _format.OffsetNextIndexPage);
         int  child  = ByteUtil.GetInt(buf, _format.OffsetChildTailIndexPage);
-        int  prefixLen   = ByteUtil.GetUShort(buf, _format.OffsetIndexCompressedByteCount);
+        int  prefixLen   = ReadPrefixLength(buf, _format);
         int  maskOffset  = _format.OffsetIndexEntryMask;
         int  maskLength  = _format.SizeIndexEntryMask;
         int  entriesPos  = maskOffset + maskLength;
@@ -239,62 +230,14 @@ internal sealed class IndexReader
         return new IndexPage(isLeaf, entries, prev, next, child);
     }
 
-    // ── Key encoding ─────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Encodes a single non-null column value into its index sort-key form:
-    /// [start flag byte][value bytes big-endian with first bit flipped][optional desc-flip].
-    /// Null values are encoded as [null flag byte] (ASC=0x00, DESC=0xFF) without value bytes.
+    /// How many leading bytes the entries of an index page share: two bytes of the page in Jet4, one in Jet3,
+    /// where the next byte is the page's level (<see cref="JetFormat.SizeIndexCompressedByteCount"/>).
     /// </summary>
-    private static byte[] EncodeColumnKey(IndexColumn ixCol, object? value)
-    {
-        bool asc = ixCol.IsAscending;
-        byte startFlag = asc ? AscStartFlag : DescStartFlag;
-        byte nullFlag  = asc ? AscNullFlag  : DescNullFlag;
-
-        if (value is null)
-            return new[] { nullFlag };
-
-        // Text keys go through the general-legacy collation encoder which already
-        // emits the leading start-flag byte and trailing end markers. Numeric keys
-        // share the simpler "start-flag + flipped value bytes" envelope.
-        if (ixCol.Column.DataType == DataType.Text)
-        {
-            byte[] textBytes = GeneralLegacyIndexCodes.EncodeText(value!.ToString() ?? string.Empty, asc);
-            var resultText = new byte[textBytes.Length + 1];
-            resultText[0] = startFlag;
-            Array.Copy(textBytes, 0, resultText, 1, textBytes.Length);
-            return resultText;
-        }
-
-        byte[] raw = ixCol.Column.DataType switch
-        {
-            DataType.Byte => new[] { Convert.ToByte(value) },
-            DataType.Int  => BigEndianShort(Convert.ToInt16(value)),
-            DataType.Long => BigEndianInt(Convert.ToInt32(value)),
-            _             => throw new NotSupportedException(
-                                $"Index key encoding for {ixCol.Column.DataType} is not implemented yet.")
-        };
-
-        // Sign-bit flip in the first byte so negative values sort before positive ones in
-        // unsigned-byte comparison. Byte (unsigned 0..255) doesn't need this — Jackcess
-        // uses a dedicated ByteColumnDescriptor for that case.
-        if (ixCol.Column.DataType != DataType.Byte)
-            raw[0] ^= 0x80;
-        if (!asc)
-            for (int i = 0; i < raw.Length; i++) raw[i] = (byte)~raw[i];
-
-        var result = new byte[raw.Length + 1];
-        result[0] = startFlag;
-        Array.Copy(raw, 0, result, 1, raw.Length);
-        return result;
-    }
-
-    private static byte[] BigEndianShort(short v) => new[] { (byte)(v >> 8), (byte)v };
-    private static byte[] BigEndianInt  (int v)   => new[]
-    {
-        (byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v
-    };
+    internal static int ReadPrefixLength(byte[] page, JetFormat format)
+        => format.SizeIndexCompressedByteCount == 1
+            ? page[format.OffsetIndexCompressedByteCount]
+            : ByteUtil.GetUShort(page, format.OffsetIndexCompressedByteCount);
 
     private static int CompareBytes(byte[] a, byte[] b)
     {

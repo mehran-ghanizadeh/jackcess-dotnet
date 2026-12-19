@@ -1,0 +1,350 @@
+#nullable enable
+JackcessDotNet.BatchInsertException
+JackcessDotNet.BatchInsertException.RowIndex.get -> int
+JackcessDotNet.Column
+JackcessDotNet.Column.AllowZeroLength.get -> bool
+JackcessDotNet.Column.DataType.get -> JackcessDotNet.DataType
+JackcessDotNet.Column.IsAutoNumber.get -> bool
+JackcessDotNet.Column.IsCalculated.get -> bool
+JackcessDotNet.Column.IsCompressedUnicode.get -> bool
+JackcessDotNet.Column.IsRequired.get -> bool
+JackcessDotNet.Column.IsVariableLength.get -> bool
+JackcessDotNet.Column.LengthInBytes.get -> int
+JackcessDotNet.Column.MaxLength.get -> int
+JackcessDotNet.Column.Name.get -> string!
+JackcessDotNet.Column.Ordinal.get -> int
+JackcessDotNet.Column.Precision.get -> byte
+JackcessDotNet.Column.Properties.get -> JackcessDotNet.PropertyMap!
+JackcessDotNet.Column.Scale.get -> byte
+override JackcessDotNet.Column.ToString() -> string!
+JackcessDotNet.ColumnDefinition
+JackcessDotNet.ColumnDefinition.AllowZeroLength.get -> bool
+JackcessDotNet.ColumnDefinition.AllowZeroLength.set -> void
+JackcessDotNet.ColumnDefinition.ColumnDefinition(string! name, JackcessDotNet.DataType dataType) -> void
+JackcessDotNet.ColumnDefinition.DataType.get -> JackcessDotNet.DataType
+JackcessDotNet.ColumnDefinition.IsAutoNumber.get -> bool
+JackcessDotNet.ColumnDefinition.IsAutoNumber.set -> void
+JackcessDotNet.ColumnDefinition.IsRequired.get -> bool
+JackcessDotNet.ColumnDefinition.IsRequired.set -> void
+JackcessDotNet.ColumnDefinition.MaxLength.get -> int?
+JackcessDotNet.ColumnDefinition.MaxLength.set -> void
+JackcessDotNet.ColumnDefinition.Name.get -> string!
+JackcessDotNet.ColumnDefinition.Precision.get -> byte
+JackcessDotNet.ColumnDefinition.Precision.set -> void
+JackcessDotNet.ColumnDefinition.Scale.get -> byte
+JackcessDotNet.ColumnDefinition.Scale.set -> void
+JackcessDotNet.ColumnValueTooLongException
+JackcessDotNet.ColumnValueTooLongException.ColumnName.get -> string!
+JackcessDotNet.ColumnValueTooLongException.Length.get -> int
+JackcessDotNet.ColumnValueTooLongException.MaxLength.get -> int
+JackcessDotNet.ConstraintViolationException
+JackcessDotNet.Cursor
+JackcessDotNet.Cursor.ColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>?
+JackcessDotNet.Cursor.ColumnNames.set -> void
+JackcessDotNet.Cursor.Current.get -> JackcessDotNet.Row?
+JackcessDotNet.Cursor.DeleteCurrentRow() -> void
+JackcessDotNet.Cursor.EnumerateBackward() -> System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>!
+JackcessDotNet.Cursor.FindNextRow(System.Collections.Generic.IReadOnlyDictionary<string!, object?>! pattern) -> JackcessDotNet.Row?
+JackcessDotNet.Cursor.FindNextRow(string! columnName, object? value) -> JackcessDotNet.Row?
+JackcessDotNet.Cursor.FindRow(System.Collections.Generic.IReadOnlyDictionary<string!, object?>! pattern) -> JackcessDotNet.Row?
+JackcessDotNet.Cursor.FindRow(string! columnName, object? value) -> JackcessDotNet.Row?
+JackcessDotNet.Cursor.GetCurrentRowDateNumber(string! columnName) -> double?
+JackcessDotNet.Cursor.GetCurrentRowValue(string! columnName) -> object?
+JackcessDotNet.Cursor.GetEnumerator() -> System.Collections.Generic.IEnumerator<JackcessDotNet.Row!>!
+JackcessDotNet.Cursor.GetSavepoint() -> JackcessDotNet.CursorSavepoint!
+JackcessDotNet.Cursor.IsAfterLast.get -> bool
+JackcessDotNet.Cursor.IsBeforeFirst.get -> bool
+JackcessDotNet.Cursor.MoveAfterLast() -> void
+JackcessDotNet.Cursor.MoveBeforeFirst() -> void
+JackcessDotNet.Cursor.MoveNext() -> bool
+JackcessDotNet.Cursor.MovePrevious() -> bool
+JackcessDotNet.Cursor.RestoreSavepoint(JackcessDotNet.CursorSavepoint! savepoint) -> void
+JackcessDotNet.Cursor.Table.get -> JackcessDotNet.Table!
+JackcessDotNet.Cursor.UpdateCurrentRow(JackcessDotNet.Row! values) -> void
+JackcessDotNet.CursorSavepoint
+JackcessDotNet.DataType
+JackcessDotNet.DataType.Binary = 9 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Boolean = 1 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Byte = 2 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Complex = 18 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Currency = 5 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.DateTime = 8 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.DateTimeExtended = 20 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Decimal = 16 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Double = 7 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Guid = 15 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Int16 = 3 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Int32 = 4 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Int64 = 19 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Memo = 12 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.OleObject = 11 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Single = 6 -> JackcessDotNet.DataType
+JackcessDotNet.DataType.Text = 10 -> JackcessDotNet.DataType
+JackcessDotNet.Database
+JackcessDotNet.Database.AllowAutoNumberInsert.get -> bool
+JackcessDotNet.Database.AllowAutoNumberInsert.set -> void
+static JackcessDotNet.Database.Create(string! path) -> JackcessDotNet.Database!
+static JackcessDotNet.Database.Create(string! path, JackcessDotNet.FileFormat format) -> JackcessDotNet.Database!
+JackcessDotNet.Database.CreateRelationship(JackcessDotNet.RelationshipDefinition! definition) -> JackcessDotNet.Relationship!
+JackcessDotNet.Database.CreateTable(string! name, System.Collections.Generic.IEnumerable<JackcessDotNet.ColumnDefinition!>! columns, System.Collections.Generic.IEnumerable<string!>? primaryKey, System.Collections.Generic.IEnumerable<JackcessDotNet.IndexDefinition!>! indexes) -> JackcessDotNet.Table!
+JackcessDotNet.Database.CreateTable(string! name, System.Collections.Generic.IEnumerable<JackcessDotNet.ColumnDefinition!>! columns, params string![]! primaryKey) -> JackcessDotNet.Table!
+JackcessDotNet.Database.Properties.get -> JackcessDotNet.PropertyMap!
+JackcessDotNet.Database.Dispose() -> void
+JackcessDotNet.Database.EnforceForeignKeys.get -> bool
+JackcessDotNet.Database.EnforceForeignKeys.set -> void
+JackcessDotNet.Database.FileFormat.get -> JackcessDotNet.FileFormat
+JackcessDotNet.Database.DropRelationship(string! name) -> void
+JackcessDotNet.Database.DropTable(string! name) -> void
+JackcessDotNet.Database.GetRelationships() -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.Relationship!>!
+JackcessDotNet.Database.GetSystemTableNames() -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.Database.GetTable(string! name) -> JackcessDotNet.Table!
+JackcessDotNet.Database.GetTableNames() -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.Database.IsReadOnly.get -> bool
+static JackcessDotNet.Database.Open(string! path) -> JackcessDotNet.Database!
+static JackcessDotNet.Database.Open(string! path, JackcessDotNet.DatabaseOpenOptions! options) -> JackcessDotNet.Database!
+JackcessDotNet.Database.Path.get -> string!
+JackcessDotNet.Database.ShareLongValuePages.get -> bool
+JackcessDotNet.Database.ShareLongValuePages.set -> void
+JackcessDotNet.Database.RenameTable(string! name, string! newName) -> void
+JackcessDotNet.Database.SummaryProperties.get -> JackcessDotNet.PropertyMap!
+JackcessDotNet.Database.TryGetTable(string! name, out JackcessDotNet.Table? table) -> bool
+JackcessDotNet.Database.UserDefinedProperties.get -> JackcessDotNet.PropertyMap!
+JackcessDotNet.Database.VerifyIndexes.get -> bool
+JackcessDotNet.Database.VerifyIndexes.set -> void
+JackcessDotNet.DatabaseExporter
+static JackcessDotNet.DatabaseExporter.ReadRows<T>(this JackcessDotNet.Table! table) -> System.Collections.Generic.IEnumerable<T>!
+static JackcessDotNet.DatabaseExporter.ToDataSet(this JackcessDotNet.Database! database) -> System.Data.DataSet!
+static JackcessDotNet.DatabaseExporter.ToDataTable(this JackcessDotNet.Table! table) -> System.Data.DataTable!
+JackcessDotNet.DatabaseImporter
+static JackcessDotNet.DatabaseImporter.ImportTable(this JackcessDotNet.Database! database, System.Data.DataTable! table) -> JackcessDotNet.Table!
+static JackcessDotNet.DatabaseImporter.ImportTable(this JackcessDotNet.Database! database, System.Data.DataTable! table, JackcessDotNet.ImportOptions! options) -> JackcessDotNet.Table!
+static JackcessDotNet.DatabaseImporter.ImportTable<T>(this JackcessDotNet.Database! database, System.Collections.Generic.IEnumerable<T>! items) -> JackcessDotNet.Table!
+static JackcessDotNet.DatabaseImporter.ImportTable<T>(this JackcessDotNet.Database! database, System.Collections.Generic.IEnumerable<T>! items, JackcessDotNet.ImportOptions! options) -> JackcessDotNet.Table!
+static JackcessDotNet.DatabaseImporter.ImportTables(this JackcessDotNet.Database! database, System.Data.DataSet! dataSet) -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.Table!>!
+static JackcessDotNet.DatabaseImporter.ImportTables(this JackcessDotNet.Database! database, System.Data.DataSet! dataSet, JackcessDotNet.ImportOptions! options) -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.Table!>!
+JackcessDotNet.DatabaseInUseException
+JackcessDotNet.DatabaseOpenOptions
+JackcessDotNet.DatabaseOpenOptions.Access97CodePage.get -> int?
+JackcessDotNet.DatabaseOpenOptions.Access97CodePage.set -> void
+JackcessDotNet.DatabaseOpenOptions.DatabaseOpenOptions() -> void
+JackcessDotNet.DatabaseOpenOptions.FallbackFormat.get -> JackcessDotNet.FileFormat?
+JackcessDotNet.DatabaseOpenOptions.FallbackFormat.set -> void
+JackcessDotNet.DatabaseOpenOptions.KeepWritersOut.get -> bool
+JackcessDotNet.DatabaseOpenOptions.KeepWritersOut.set -> void
+JackcessDotNet.DatabaseOpenOptions.MaxFileLength.get -> long?
+JackcessDotNet.DatabaseOpenOptions.MaxFileLength.set -> void
+JackcessDotNet.DatabaseOpenOptions.Password.get -> string?
+JackcessDotNet.DatabaseOpenOptions.Password.set -> void
+JackcessDotNet.DatabaseOpenOptions.ReadOnly.get -> bool
+JackcessDotNet.DatabaseOpenOptions.ReadOnly.set -> void
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.Column.get -> JackcessDotNet.Column!
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.IsCut.get -> bool
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.PrimaryKey.get -> JackcessDotNet.Row!
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.RowIndex.get -> int
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.TableName.get -> string!
+override JackcessDotNet.Diagnostics.DecimalBeyondPrecision.ToString() -> string!
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.Value.get -> decimal?
+JackcessDotNet.DatabaseFullException
+JackcessDotNet.DatabaseFullException.MaxLength.get -> long
+JackcessDotNet.DuplicateRows
+JackcessDotNet.DuplicateRows.IndexName.get -> string!
+JackcessDotNet.DuplicateRows.InTable.get -> bool
+JackcessDotNet.DuplicateRows.RowIndexes.get -> System.Collections.Generic.IReadOnlyList<int>!
+override JackcessDotNet.DuplicateRows.ToString() -> string!
+JackcessDotNet.Diagnostics.DecimalBeyondPrecision.ValueInEarlierByteOrder.get -> decimal?
+JackcessDotNet.Diagnostics.DecimalByteOrder
+static JackcessDotNet.Diagnostics.DecimalByteOrder.Find(JackcessDotNet.Database! database) -> System.Collections.Generic.IEnumerable<JackcessDotNet.Diagnostics.DecimalBeyondPrecision!>!
+static JackcessDotNet.Diagnostics.DecimalByteOrder.Find(JackcessDotNet.Table! table) -> System.Collections.Generic.IEnumerable<JackcessDotNet.Diagnostics.DecimalBeyondPrecision!>!
+JackcessDotNet.FileFormat
+JackcessDotNet.FileFormat.Access2000 = 1 -> JackcessDotNet.FileFormat
+JackcessDotNet.FileFormat.Access2007 = 2 -> JackcessDotNet.FileFormat
+JackcessDotNet.FileFormat.Access2010 = 3 -> JackcessDotNet.FileFormat
+JackcessDotNet.FileFormat.Access2016 = 4 -> JackcessDotNet.FileFormat
+JackcessDotNet.FileFormat.Access2019 = 5 -> JackcessDotNet.FileFormat
+JackcessDotNet.FileFormat.Access97 = 0 -> JackcessDotNet.FileFormat
+JackcessDotNet.ImportOptions
+JackcessDotNet.ImportOptions.AppendIfExists.get -> bool
+JackcessDotNet.ImportOptions.AppendIfExists.set -> void
+JackcessDotNet.ImportOptions.FallbackUnmappableToString.get -> bool
+JackcessDotNet.ImportOptions.FallbackUnmappableToString.set -> void
+JackcessDotNet.ImportOptions.ImportOptions() -> void
+JackcessDotNet.ImportOptions.KeepIdentity.get -> bool
+JackcessDotNet.ImportOptions.KeepIdentity.set -> void
+JackcessDotNet.ImportOptions.OnUnmappableColumn.get -> System.Action<string!, System.Type!>?
+JackcessDotNet.ImportOptions.OnUnmappableColumn.set -> void
+JackcessDotNet.ImportOptions.PrimaryKey.get -> System.Collections.Generic.IEnumerable<string!>?
+JackcessDotNet.ImportOptions.PrimaryKey.set -> void
+JackcessDotNet.ImportOptions.TableName.get -> string?
+JackcessDotNet.ImportOptions.TableName.set -> void
+JackcessDotNet.Index
+JackcessDotNet.Index.Columns.get -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.IndexColumn!>!
+JackcessDotNet.Index.IgnoreNulls.get -> bool
+JackcessDotNet.Index.IsForeignKey.get -> bool
+JackcessDotNet.Index.IsPrimaryKey.get -> bool
+JackcessDotNet.Index.IsRequired.get -> bool
+JackcessDotNet.Index.IsUnique.get -> bool
+JackcessDotNet.Index.Name.get -> string!
+override JackcessDotNet.Index.ToString() -> string!
+JackcessDotNet.IndexColumn
+JackcessDotNet.IndexColumn.Column.get -> JackcessDotNet.Column!
+JackcessDotNet.IndexColumn.IsAscending.get -> bool
+override JackcessDotNet.IndexColumn.ToString() -> string!
+JackcessDotNet.IndexCursor
+JackcessDotNet.IndexCursor.FindClosestRowByKey(params object?[]! keyValues) -> JackcessDotNet.Row?
+JackcessDotNet.IndexCursor.FindRowByKey(params object?[]! keyValues) -> JackcessDotNet.Row?
+JackcessDotNet.IndexCursor.FindRowsByKey(params object?[]! keyValues) -> System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>!
+JackcessDotNet.IndexCursor.Index.get -> JackcessDotNet.Index!
+JackcessDotNet.IndexDefinition
+JackcessDotNet.IndexDefinition.Columns.get -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.IndexDefinition.DescendingColumns.get -> System.Collections.Generic.ICollection<string!>!
+JackcessDotNet.IndexDefinition.IgnoreNulls.get -> bool
+JackcessDotNet.IndexDefinition.IgnoreNulls.set -> void
+JackcessDotNet.IndexDefinition.IndexDefinition(string! name, params string![]! columns) -> void
+JackcessDotNet.IndexDefinition.IsPrimaryKey.get -> bool
+JackcessDotNet.IndexDefinition.IsPrimaryKey.set -> void
+JackcessDotNet.IndexDefinition.IsRequired.get -> bool
+JackcessDotNet.IndexDefinition.IsRequired.set -> void
+JackcessDotNet.IndexDefinition.IsUnique.get -> bool
+JackcessDotNet.IndexDefinition.IsUnique.set -> void
+const JackcessDotNet.IndexDefinition.MaxColumns = 10 -> int
+const JackcessDotNet.IndexDefinition.MaxIndexesPerTable = 32 -> int
+JackcessDotNet.IndexDefinition.Name.get -> string!
+JackcessDotNet.IndexRange
+JackcessDotNet.IndexRange.EndKey.get -> System.Collections.Generic.IReadOnlyList<object?>?
+JackcessDotNet.IndexRange.EndKey.set -> void
+JackcessDotNet.IndexRange.IndexRange() -> void
+JackcessDotNet.IndexRange.IsEndInclusive.get -> bool
+JackcessDotNet.IndexRange.IsEndInclusive.set -> void
+JackcessDotNet.IndexRange.IsStartInclusive.get -> bool
+JackcessDotNet.IndexRange.IsStartInclusive.set -> void
+JackcessDotNet.IndexRange.StartKey.get -> System.Collections.Generic.IReadOnlyList<object?>?
+JackcessDotNet.IndexRange.StartKey.set -> void
+JackcessDotNet.JoinType
+JackcessDotNet.JoinType.Inner = 0 -> JackcessDotNet.JoinType
+JackcessDotNet.JoinType.LeftOuter = 1 -> JackcessDotNet.JoinType
+JackcessDotNet.JoinType.RightOuter = 2 -> JackcessDotNet.JoinType
+JackcessDotNet.Joiner
+JackcessDotNet.Joiner.CreateReverse() -> JackcessDotNet.Joiner!
+JackcessDotNet.Joiner.FindFirstRow(System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fromRow) -> JackcessDotNet.Row?
+JackcessDotNet.Joiner.FindRows(System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fromRow) -> System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>!
+JackcessDotNet.Joiner.FromColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.Joiner.FromTable.get -> JackcessDotNet.Table!
+JackcessDotNet.Joiner.HasRows(System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fromRow) -> bool
+JackcessDotNet.Joiner.Joiner(JackcessDotNet.Table! fromTable, System.Collections.Generic.IEnumerable<string!>! fromColumnNames, JackcessDotNet.Table! toTable, System.Collections.Generic.IEnumerable<string!>! toColumnNames) -> void
+JackcessDotNet.Joiner.ToColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.Joiner.ToIndex.get -> JackcessDotNet.Index!
+JackcessDotNet.Joiner.ToTable.get -> JackcessDotNet.Table!
+JackcessDotNet.PropertyMap
+JackcessDotNet.PropertyMap.Count.get -> int
+JackcessDotNet.PropertyMap.GetEnumerator() -> System.Collections.Generic.IEnumerator<JackcessDotNet.Property!>!
+JackcessDotNet.PropertyMap.Name.get -> string!
+JackcessDotNet.Property
+JackcessDotNet.Property.DataType.get -> JackcessDotNet.DataType
+JackcessDotNet.Property.IsDdl.get -> bool
+JackcessDotNet.Property.Name.get -> string!
+override JackcessDotNet.Property.ToString() -> string!
+JackcessDotNet.Property.Value.get -> object?
+JackcessDotNet.PropertyMap.Remove(string! name) -> bool
+JackcessDotNet.PropertyMap.Save() -> void
+JackcessDotNet.PropertyMap.Set(string! name, JackcessDotNet.DataType dataType, object! value) -> void
+JackcessDotNet.PropertyMap.Set(string! name, JackcessDotNet.DataType dataType, object! value, bool isDdl) -> void
+JackcessDotNet.PropertyMap.Set(string! name, object! value) -> void
+override JackcessDotNet.PropertyMap.ToString() -> string!
+JackcessDotNet.PropertyMap.TryGetProperty(string! name, out JackcessDotNet.Property? property) -> bool
+JackcessDotNet.PropertyMap.TryGetValue(string! name, out object? value) -> bool
+JackcessDotNet.PropertyMap.this[string! propertyName].get -> object?
+JackcessDotNet.Relationship
+JackcessDotNet.Relationship.CascadeDeletes.get -> bool
+JackcessDotNet.Relationship.CascadeNullOnDelete.get -> bool
+JackcessDotNet.Relationship.CascadeUpdates.get -> bool
+JackcessDotNet.Relationship.FromColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.Relationship.FromTableName.get -> string!
+JackcessDotNet.Relationship.HasReferentialIntegrity.get -> bool
+JackcessDotNet.Relationship.IsOneToOne.get -> bool
+JackcessDotNet.Relationship.JoinType.get -> JackcessDotNet.JoinType
+JackcessDotNet.Relationship.Name.get -> string!
+JackcessDotNet.Relationship.ToColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+override JackcessDotNet.Relationship.ToString() -> string!
+JackcessDotNet.Relationship.ToTableName.get -> string!
+JackcessDotNet.RelationshipDefinition
+JackcessDotNet.RelationshipDefinition.CascadeDeletes.get -> bool
+JackcessDotNet.RelationshipDefinition.CascadeDeletes.set -> void
+JackcessDotNet.RelationshipDefinition.CascadeNullOnDelete.get -> bool
+JackcessDotNet.RelationshipDefinition.CascadeNullOnDelete.set -> void
+JackcessDotNet.RelationshipDefinition.CascadeUpdates.get -> bool
+JackcessDotNet.RelationshipDefinition.CascadeUpdates.set -> void
+JackcessDotNet.RelationshipDefinition.FromColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.RelationshipDefinition.FromTableName.get -> string!
+JackcessDotNet.RelationshipDefinition.HasReferentialIntegrity.get -> bool
+JackcessDotNet.RelationshipDefinition.HasReferentialIntegrity.set -> void
+JackcessDotNet.RelationshipDefinition.IsOneToOne.get -> bool?
+JackcessDotNet.RelationshipDefinition.IsOneToOne.set -> void
+JackcessDotNet.RelationshipDefinition.JoinType.get -> JackcessDotNet.JoinType
+JackcessDotNet.RelationshipDefinition.JoinType.set -> void
+JackcessDotNet.RelationshipDefinition.Name.get -> string?
+JackcessDotNet.RelationshipDefinition.Name.set -> void
+JackcessDotNet.RelationshipDefinition.RelationshipDefinition(string! fromTableName, System.Collections.Generic.IEnumerable<string!>! fromColumnNames, string! toTableName, System.Collections.Generic.IEnumerable<string!>! toColumnNames) -> void
+JackcessDotNet.RelationshipDefinition.RelationshipDefinition(string! fromTableName, string! fromColumnName, string! toTableName, string! toColumnName) -> void
+JackcessDotNet.RelationshipDefinition.ToColumnNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+JackcessDotNet.RelationshipDefinition.ToTableName.get -> string!
+JackcessDotNet.Row
+JackcessDotNet.Row.Add(string! columnName, object? value) -> void
+JackcessDotNet.Row.Clear() -> void
+JackcessDotNet.Row.ContainsKey(string! columnName) -> bool
+JackcessDotNet.Row.Count.get -> int
+JackcessDotNet.Row.GetEnumerator() -> System.Collections.Generic.IEnumerator<System.Collections.Generic.KeyValuePair<string!, object?>>!
+JackcessDotNet.Row.GetValue<T>(string! columnName) -> T?
+JackcessDotNet.Row.Id.get -> JackcessDotNet.RowId?
+JackcessDotNet.Row.IsNull(string! columnName) -> bool
+JackcessDotNet.Row.Keys.get -> System.Collections.Generic.ICollection<string!>!
+JackcessDotNet.Row.Remove(string! columnName) -> bool
+JackcessDotNet.Row.Row() -> void
+JackcessDotNet.Row.Row(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, object?>>! values) -> void
+JackcessDotNet.Row.TryGetValue(string! columnName, out object? value) -> bool
+JackcessDotNet.Row.Values.get -> System.Collections.Generic.ICollection<object?>!
+JackcessDotNet.Row.this[string! columnName].get -> object?
+JackcessDotNet.Row.this[string! columnName].set -> void
+JackcessDotNet.RowId
+JackcessDotNet.RowId.CompareTo(JackcessDotNet.RowId other) -> int
+JackcessDotNet.RowId.Equals(JackcessDotNet.RowId other) -> bool
+override JackcessDotNet.RowId.Equals(object? obj) -> bool
+override JackcessDotNet.RowId.GetHashCode() -> int
+JackcessDotNet.RowId.PageNumber.get -> int
+JackcessDotNet.RowId.RowId() -> void
+JackcessDotNet.RowId.RowId(int pageNumber, int rowNumber) -> void
+JackcessDotNet.RowId.RowNumber.get -> int
+override JackcessDotNet.RowId.ToString() -> string!
+static JackcessDotNet.RowId.operator !=(JackcessDotNet.RowId left, JackcessDotNet.RowId right) -> bool
+static JackcessDotNet.RowId.operator ==(JackcessDotNet.RowId left, JackcessDotNet.RowId right) -> bool
+JackcessDotNet.Table
+JackcessDotNet.Table.AddColumn(JackcessDotNet.ColumnDefinition! column) -> JackcessDotNet.Column!
+JackcessDotNet.Table.AddIndex(JackcessDotNet.IndexDefinition! index) -> JackcessDotNet.Index!
+JackcessDotNet.Table.AllowAutoNumberInsert.get -> bool?
+JackcessDotNet.Table.AllowAutoNumberInsert.set -> void
+JackcessDotNet.Table.BulkInsert(System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>! rows) -> int
+JackcessDotNet.Table.FindDuplicates(System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>! rows) -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.DuplicateRows!>!
+JackcessDotNet.Table.Columns.get -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.Column!>!
+JackcessDotNet.Table.CreateCursor() -> JackcessDotNet.Cursor!
+JackcessDotNet.Table.CreateIndexCursor() -> JackcessDotNet.IndexCursor!
+JackcessDotNet.Table.CreateIndexCursor(JackcessDotNet.IndexRange! range) -> JackcessDotNet.IndexCursor!
+JackcessDotNet.Table.CreateIndexCursor(string! indexName) -> JackcessDotNet.IndexCursor!
+JackcessDotNet.Table.CreateIndexCursor(string! indexName, JackcessDotNet.IndexRange! range) -> JackcessDotNet.IndexCursor!
+JackcessDotNet.Table.Delete(JackcessDotNet.Row! row) -> void
+JackcessDotNet.Table.DropColumn(string! name) -> void
+JackcessDotNet.Table.DropIndex(string! name) -> void
+JackcessDotNet.Table.FindRowByPrimaryKey(params object?[]! primaryKey) -> JackcessDotNet.Row?
+JackcessDotNet.Table.Indexes.get -> System.Collections.Generic.IReadOnlyList<JackcessDotNet.Index!>!
+JackcessDotNet.Table.Insert(JackcessDotNet.Row! row) -> void
+JackcessDotNet.Table.InsertRange(System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>! rows) -> void
+JackcessDotNet.Table.InsertRefusal.get -> string?
+JackcessDotNet.Table.LastAutoNumber.get -> int
+JackcessDotNet.Table.Name.get -> string!
+JackcessDotNet.Table.Properties.get -> JackcessDotNet.PropertyMap!
+JackcessDotNet.Table.RenameColumn(string! name, string! newName) -> void
+JackcessDotNet.Table.RenameIndex(string! name, string! newName) -> void
+JackcessDotNet.Table.RowCount.get -> int
+JackcessDotNet.Table.Rows.get -> System.Collections.Generic.IEnumerable<JackcessDotNet.Row!>!
+JackcessDotNet.Table.Update(JackcessDotNet.Row! row) -> void
+JackcessDotNet.Table.Validate(JackcessDotNet.Row! row) -> void
+JackcessDotNet.Table.Validate(JackcessDotNet.Row! row, bool checkRelationships) -> void

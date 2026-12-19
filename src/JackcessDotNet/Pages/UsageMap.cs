@@ -3,12 +3,18 @@ using JackcessDotNet.Util;
 namespace JackcessDotNet;
 
 /// <summary>
-/// Reads and writes inline usage-map rows stored inside a Usage-Map page (type 0x05).
+/// Reads and writes usage-map rows: the lists of pages a table, or a long-value column, owns.
 ///
-/// Each inline-map row layout:
-///   Byte 0     : MAP_TYPE  (0x00 = inline)
-///   Bytes 1-4  : start-page number (int, little-endian) – pages are numbered relative to this
-///   Bytes 5-N  : bitmap   (1 bit per page, starting from start-page)
+/// A row comes in one of two forms, as in Access and Java Jackcess (UsageMap.InlineHandler and ReferenceHandler):
+///   inline     Byte 0 = 0x00, bytes 1-4 = start page (int, LE), then a bitmap, 1 bit per page from the start
+///              page. It covers one window of (row length - 5) x 8 pages: 512 in Access's own 69-byte rows,
+///              1,600 in this engine's Jet4 rows and 800 in its Jet3 ones.
+///   reference  Byte 0 = 0x01, then 4-byte LE page numbers of usage-map pages (type 0x05), the i-th covering pages
+///              i x N .. (i + 1) x N - 1 with N = (page size - 4) x 8, its bitmap from byte 4; 0 where none is
+///              needed yet. 17 pointers in a 69-byte row reach past Jet's 2 GB.
+///
+/// A page outside an inline map's window moves the window when every page the map holds, and the new one, fit in
+/// one; otherwise the map becomes a reference map. So a file can grow to Jet's limit.
 ///
 /// The row is stored inside the page using the standard slot-array layout shared by all
 /// Jet page types: slot N lives at byte offset  OffsetDataRowTable + N * SizeRowEntry
@@ -19,64 +25,57 @@ internal static class UsageMap
     private const byte MapTypeInline    = 0x00;
     private const byte MapTypeReference = 0x01;
 
-    /// <summary>
-    /// Offset at which a dedicated bitmap page's bitmap starts — Jackcess Java's
-    /// OFFSET_USAGE_MAP_PAGE_DATA. Such a page is a bare bitmap from this byte on; it does
-    /// not carry the slot array a usage-map *declaration* page has.
-    /// </summary>
+    /// <summary>Where a reference map page's bitmap starts: after its 4-byte header.</summary>
     private const int RefMapBitmapStart = 4;
 
     // ── Page initialization ───────────────────────────────────────────────────
 
     /// <summary>
-    /// Creates a fresh Usage-Map page that holds two empty inline maps:
+    /// Creates a fresh page holding two empty inline maps:
     ///   row 0 = owned-pages map
     ///   row 1 = free-space map
+    /// The maps are rows of an ordinary data page (type 0x01, owned by no table), as
+    /// Access and Jackcess write them; type 0x05 is only a reference map's bitmap page.
+    /// Access does not read a table whose maps are on a page of type 0x05.
     /// </summary>
-    /// <param name="rowCount">
-    /// How many inline maps the page carries. A table needs two (owned pages, free space) and
-    /// one more per index — Access keeps an index's usage map as a further row of the same
-    /// page, and an index whose map reference is blank leaves Access unable to read the table.
-    /// </param>
-    public static byte[] CreateUmapPage(JetFormat format, int rowCount = 2)
-    {
-        if (rowCount < 2)
-            throw new ArgumentOutOfRangeException(nameof(rowCount),
-                "A usage-map page always carries at least the owned-pages and free-space maps.");
+    public static byte[] CreateUmapPage(JetFormat format)
+        => CreateUmapPage(format, format.UmapInlineBitmapSize);
 
-        int bitmapSize = format.UmapInlineBitmapSize;
+    /// <summary>
+    /// As <see cref="CreateUmapPage(JetFormat)"/>, with inline bitmaps of <paramref name="bitmapSize"/> bytes
+    /// (Access's own are 64) and <paramref name="rows"/> empty maps: Access keeps a table's index maps on its
+    /// usage-map page too, in the rows after the owned-pages and free-space maps.
+    /// </summary>
+    public static byte[] CreateUmapPage(JetFormat format, int bitmapSize, int rows = 2)
+    {
         int rowDataSize = 1 + 4 + bitmapSize;   // MAP_TYPE + startPage + bitmap
         var page = new byte[format.PageSize];
 
-        // Page header. This page holds the table's two inline map rows, and Access stores
-        // those as rows of a **data** page (0x01) — 0x05 is only for the global usage map
-        // and for the dedicated bitmap pages a reference map points at. Writing 0x05 here
-        // makes Access follow the TDEF's usage-map reference to a page it cannot parse, so
-        // it never resolves a single row: "Not a valid bookmark".
+        // Page header: a data page owned by no table (bytes 4-7 are 0)
         page[0] = JetFormat.PageTypeData;
         page[1] = 0x01;
-        // bytes 4-7 are 0 (no owning TDEF)
 
-        // Rows are packed from the end of the page, so row 0 sits at the highest address:
-        // row 0 = owned pages, row 1 = free space, row 2+ = one per index.
-        int cursor    = format.PageSize;
-        int lastStart = cursor;
-
-        for (int row = 0; row < rowCount; row++)
+        // Rows packed from the end of the page: row 0 at the highest address. Each is
+        // an empty inline map: MAP_TYPE, start page 0, a zeroed bitmap.
+        int cursor = format.PageSize;
+        for (int row = 0; row < rows; row++)
         {
             cursor -= rowDataSize;
-            lastStart = cursor;
-            page[cursor] = MapTypeInline;   // start page 0, bitmap already zeroed
-            ByteUtil.PutShort(page, format.OffsetDataRowTable + row * JetFormat.SizeRowEntry,
-                              (short)cursor);
+            page[cursor] = MapTypeInline;
+            ByteUtil.PutShort(page, format.OffsetDataRowTable + row * JetFormat.SizeRowEntry, (short)cursor);
         }
 
-        ByteUtil.PutShort(page, format.OffsetDataNumRows, (short)rowCount);
-        int freeSpace = lastStart - format.OffsetDataRowTable - rowCount * JetFormat.SizeRowEntry;
+        // Row count and free space
+        ByteUtil.PutShort(page, format.OffsetDataNumRows, (short)rows);
+        int freeSpace = cursor - format.OffsetDataRowTable - rows * JetFormat.SizeRowEntry;
         ByteUtil.PutShort(page, JetFormat.OffsetDataFreeSpace, (short)freeSpace);
 
         return page;
     }
+
+    /// <summary>The most inline maps of the format's size <see cref="CreateUmapPage(JetFormat, int, int)"/> fits on a page.</summary>
+    public static int MapsPerUmapPage(JetFormat format)
+        => (format.PageSize - format.OffsetDataRowTable) / (1 + 4 + format.UmapInlineBitmapSize + JetFormat.SizeRowEntry);
 
     // ── Row reading helpers ───────────────────────────────────────────────────
 
@@ -136,8 +135,8 @@ internal static class UsageMap
             // Row layout: 0x01 followed by an array of 4-byte LE page numbers.
             // Each pointer references a dedicated UsageMap page (type 0x05) whose
             // bitmap starts at byte 4 (OFFSET_USAGE_MAP_PAGE_DATA).
-            int maxPagesPerRefPage = PagesPerBitmapPage(format);
-            int numRefPages = BitmapPagePointers(rowLen);
+            int maxPagesPerRefPage = PagesPerMapPage(format);
+            int numRefPages = (rowLen - 1) / 4;
             var result = new List<int>();
 
             for (int i = 0; i < numRefPages; i++)
@@ -145,11 +144,7 @@ internal static class UsageMap
                 int refPageNum = ByteUtil.GetInt(page, rowStart + 1 + i * 4);
                 if (refPageNum <= 0) continue;
 
-                byte[] refPage = file.ReadPage(refPageNum);
-                if (refPage[0] != JetFormat.PageTypeUsageMap)
-                    throw new InvalidDataException(
-                        $"Expected usage-map page (type 0x05) at page {refPageNum}, found 0x{refPage[0]:X2}.");
-
+                byte[] refPage = ReadMapPage(file, refPageNum);
                 int bitmapLen = format.PageSize - RefMapBitmapStart;
                 result.AddRange(ReadBitmap(refPage, RefMapBitmapStart, bitmapLen, i * maxPagesPerRefPage));
             }
@@ -175,299 +170,346 @@ internal static class UsageMap
         return result;
     }
 
-    // ── Geometry ──────────────────────────────────────────────────────────────
-
-    /// <summary>Inline-map start pages are always a multiple of 8.</summary>
-    private static int ToValidStartPage(int startPage) => startPage / 8 * 8;
-
-    private static bool IsWithinWindow(int pageNumber, int startPage, int bitmapLen)
-        => pageNumber >= startPage && pageNumber < startPage + bitmapLen * 8;
+    /// <summary>The highest page whose bit is set in a bitmap, or -1.</summary>
+    private static int LastInBitmap(byte[] page, int bitmapStart, int bitmapLen, int basePage)
+    {
+        for (int byteIdx = bitmapLen - 1; byteIdx >= 0; byteIdx--)
+        {
+            byte b = page[bitmapStart + byteIdx];
+            if (b == 0) continue;
+            for (int bit = 7; bit >= 0; bit--)
+            {
+                if ((b & (1 << bit)) != 0)
+                    return basePage + byteIdx * 8 + bit;
+            }
+        }
+        return -1;
+    }
 
     private static void SetBit(byte[] page, int bitmapStart, int relativePage)
         => page[bitmapStart + relativePage / 8] |= (byte)(1 << (relativePage % 8));
 
-    /// <summary>How many pages one dedicated bitmap page covers.</summary>
-    private static int PagesPerBitmapPage(JetFormat format)
-        => (format.PageSize - RefMapBitmapStart) * 8;
-
-    /// <summary>How many 4-byte bitmap-page pointers a reference row of this length holds.</summary>
-    private static int BitmapPagePointers(int rowLen) => (rowLen - 1) / 4;
-
-    private static bool FitsReferenceRow(int pageNumber, int rowLen, JetFormat format)
-        => pageNumber / PagesPerBitmapPage(format) < BitmapPagePointers(rowLen);
-
-    // ── Adding a page ─────────────────────────────────────────────────────────
+    private static void ClearBit(byte[] page, int bitmapStart, int relativePage)
+        => page[bitmapStart + relativePage / 8] &= (byte)~(1 << (relativePage % 8));
 
     /// <summary>
-    /// Reports whether <see cref="AddPage"/> would accept <paramref name="pageNumber"/>,
-    /// without modifying anything, assuming the caller has a page store to hand (which
-    /// the writers do). Call this before allocating a page: the allocator extends the
-    /// file the moment it hands a page out, so a map that cannot record the page would
-    /// otherwise strand it at the end of the file for good.
+    /// Takes <paramref name="pageNumber"/> out of the map at <paramref name="mapRow"/> of page
+    /// <paramref name="umapPageNumber"/>; a page the map does not hold is left as it is.
     /// </summary>
-    public static bool CanAddPage(byte[] page, int mapRow, int pageNumber, JetFormat format)
-        => CanAddPage(page, mapRow, pageNumber, format, out _);
-
-    /// <inheritdoc cref="CanAddPage(byte[], int, int, JetFormat)"/>
-    /// <param name="refusal">
-    /// Why the page cannot be added — null when it can. Lets a caller report the same
-    /// reason <see cref="AddPage"/> would have thrown, without having to call it.
-    /// </param>
-    public static bool CanAddPage(byte[] page, int mapRow, int pageNumber, JetFormat format,
-                                  out string? refusal)
+    public static void RemovePage(PageFile file, int umapPageNumber, int mapRow, int pageNumber)
     {
-        refusal = Refuse(page, mapRow, pageNumber, format, hasPageStore: true);
-        return refusal is null;
+        var format = file.Format;
+        byte[] page = file.ReadPage(umapPageNumber);
+        int rowStart = GetRowStart(page, mapRow, format);
+        int rowLen   = GetRowLength(page, mapRow, format);
+        if (rowLen < 5) return;
+
+        if (page[rowStart] == MapTypeInline)
+        {
+            int startPage = ByteUtil.GetInt(page, rowStart + 1);
+            if (pageNumber < startPage || pageNumber - startPage >= (rowLen - 5) * 8) return;
+            ClearBit(page, rowStart + 5, pageNumber - startPage);
+            file.WritePage(umapPageNumber, page);
+        }
+        else if (page[rowStart] == MapTypeReference)
+        {
+            int perMapPage = PagesPerMapPage(format);
+            int index = pageNumber / perMapPage;
+            if (index >= (rowLen - 1) / 4) return;
+            int mapPageNumber = ByteUtil.GetInt(page, rowStart + 1 + index * 4);
+            if (mapPageNumber <= 0) return;
+            byte[] mapPage = ReadMapPage(file, mapPageNumber);
+            ClearBit(mapPage, RefMapBitmapStart, pageNumber - index * perMapPage);
+            file.WritePage(mapPageNumber, mapPage);
+        }
     }
 
     /// <summary>
-    /// The one place that decides whether a page can join a map, and says why not when it
-    /// can't. <see cref="CanAddPage"/> asks it and <see cref="AddPage"/> asks it and turns
-    /// any answer into the exception, so the two cannot drift apart. Returns null when the
-    /// page can be added.
+    /// Whether <paramref name="mapRow"/> of <paramref name="page"/> is a row that is there: one of the page's
+    /// rows, and not a deleted one.
     /// </summary>
-    private static string? Refuse(byte[] page, int mapRow, int pageNumber, JetFormat format,
-                                  bool hasPageStore)
+    internal static bool IsLiveRow(byte[] page, int mapRow, JetFormat format)
+        => page[0] == JetFormat.PageTypeData
+           && mapRow >= 0 && mapRow < ByteUtil.GetShort(page, format.OffsetDataNumRows)
+           && (ByteUtil.GetUShort(page, format.OffsetDataRowTable + mapRow * JetFormat.SizeRowEntry) & DeletedRowFlag) == 0;
+
+    private const int DeletedRowFlag  = 0x8000;
+    private const int DeletedRowFlags = 0xC000;
+
+    /// <summary>
+    /// Gives every page of the usage map at <paramref name="mapRow"/> of page <paramref name="umapPageNumber"/>
+    /// back to the file, with the map pages a reference map has, and takes the map's row off its page: what
+    /// Access does with the usage map of an index, a long-value column or a table it drops (#37). When the page
+    /// then holds no row, it is given back too. A row that is not there is left alone.
+    /// </summary>
+    internal static void Free(PageFile file, int umapPageNumber, int mapRow)
     {
+        var format = file.Format;
+        if (umapPageNumber <= 0 || umapPageNumber >= file.PageCount) return;
+        byte[] page = file.ReadPage(umapPageNumber);
+        if (!IsLiveRow(page, mapRow, format)) return;
+
+        foreach (int owned in GetOwnedPages(page, mapRow, format, file))
+            GlobalUsageMap.MarkFree(file, owned);
+
         int rowStart = GetRowStart(page, mapRow, format);
         int rowLen   = GetRowLength(page, mapRow, format);
+        if (rowLen >= 5 && page[rowStart] == MapTypeReference)
+            for (int i = 0; i < (rowLen - 1) / 4; i++)
+                if (ByteUtil.GetInt(page, rowStart + 1 + i * 4) is > 0 and var mapPage)
+                    GlobalUsageMap.MarkFree(file, mapPage);
 
-        if (rowLen < 5)      return "The usage-map row is too small to hold a map.";
-        if (pageNumber < 0)  return $"Page number {pageNumber} is negative.";
+        if (DeleteRow(file, umapPageNumber, mapRow))
+            GlobalUsageMap.MarkFree(file, umapPageNumber);
+    }
+
+    /// <summary>
+    /// Takes row <paramref name="row"/> off the data page <paramref name="pageNumber"/> as Access was seen to
+    /// take a usage map's row off its page: the rows after it move up over its bytes, each row's place in the
+    /// page's row table moves with it, the row's own entry is left pointing at where it ended with both of the
+    /// deleted flags (0xC000), and the page's free space grows by the row's length. The rows keep their numbers,
+    /// which is how a definition names them. Returns whether the page then holds no row.
+    /// </summary>
+    internal static bool DeleteRow(PageFile file, int pageNumber, int row)
+    {
+        var format = file.Format;
+        byte[] page = file.ReadPage(pageNumber);
+        int rows = ByteUtil.GetShort(page, format.OffsetDataNumRows);
+        if (IsLiveRow(page, row, format))
+        {
+            int start  = GetRowStart(page, row, format);
+            int length = GetRowLength(page, row, format);
+            int lowest = start;
+            for (int r = row + 1; r < rows; r++)
+                lowest = Math.Min(lowest, GetRowStart(page, r, format));
+
+            Array.Copy(page, lowest, page, lowest + length, start - lowest);
+            Array.Clear(page, lowest, length);
+            for (int r = row + 1; r < rows; r++)
+            {
+                int at    = format.OffsetDataRowTable + r * JetFormat.SizeRowEntry;
+                int entry = ByteUtil.GetUShort(page, at);
+                ByteUtil.PutShort(page, at, unchecked((short)((entry & ~JetFormat.RowOffsetMask) | ((entry & JetFormat.RowOffsetMask) + length))));
+            }
+            ByteUtil.PutShort(page, format.OffsetDataRowTable + row * JetFormat.SizeRowEntry, unchecked((short)(DeletedRowFlags | (start + length))));
+            ByteUtil.PutShort(page, JetFormat.OffsetDataFreeSpace, (short)(ByteUtil.GetShort(page, JetFormat.OffsetDataFreeSpace) + length));
+            file.WritePage(pageNumber, page);
+        }
+
+        for (int r = 0; r < rows; r++)
+            if (IsLiveRow(page, r, format)) return false;
+        return true;
+    }
+
+    /// <summary>The pages one reference map page covers: (page size - 4) x 8, 32,736 for Jet4.</summary>
+    private static int PagesPerMapPage(JetFormat format) => (format.PageSize - RefMapBitmapStart) * 8;
+
+    private static byte[] ReadMapPage(PageFile file, int pageNumber)
+    {
+        byte[] page = file.ReadPage(pageNumber);
+        if (page[0] != JetFormat.PageTypeUsageMap)
+            throw new InvalidDataException(
+                $"Expected usage-map page (type 0x05) at page {pageNumber}, found 0x{page[0]:X2}.");
+        return page;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="pageNumber"/> is in the usage map at <paramref name="mapRow"/> of page
+    /// <paramref name="umapPageNumber"/>.
+    /// </summary>
+    public static bool Contains(PageFile file, int umapPageNumber, int mapRow, int pageNumber)
+    {
+        var format = file.Format;
+        byte[] page = file.ReadPage(umapPageNumber);
+        int rowStart = GetRowStart(page, mapRow, format);
+        int rowLen   = GetRowLength(page, mapRow, format);
+        if (rowLen < 1 || pageNumber < 0) return false;
 
         byte mapType = page[rowStart];
+        if (mapType == MapTypeInline)
+        {
+            if (rowLen < 5) return false;
+            int relative = pageNumber - ByteUtil.GetInt(page, rowStart + 1);
+            return relative >= 0 && relative < (rowLen - 5) * 8 && IsSet(page, rowStart + 5, relative);
+        }
 
         if (mapType == MapTypeReference)
-            return !FitsReferenceRow(pageNumber, rowLen, format) ? OutOfReach(pageNumber, rowLen, format)
-                 : !hasPageStore                                 ? NeedsPageStore(pageNumber)
-                 : null;
+        {
+            int perMapPage = PagesPerMapPage(format);
+            int index = pageNumber / perMapPage;
+            if (index >= (rowLen - 1) / 4) return false;
+            int mapPageNumber = ByteUtil.GetInt(page, rowStart + 1 + index * 4);
+            return mapPageNumber > 0
+                && IsSet(ReadMapPage(file, mapPageNumber), RefMapBitmapStart, pageNumber - index * perMapPage);
+        }
 
-        if (mapType != MapTypeInline)
-            return $"Unknown usage-map type 0x{mapType:X2}.";
-
-        int bitmapLen = rowLen - 5;
-        int startPage = ByteUtil.GetInt(page, rowStart + 1);
-
-        if (IsWithinWindow(pageNumber, startPage, bitmapLen)) return null;
-        if (FitsAfterSlide(page, rowStart, bitmapLen, startPage, pageNumber, out _, out var owned))
-            return null;
-
-        // Only promotion is left, and the pointer array has to reach the new page as
-        // well as everything the map already holds.
-        int highest = owned.Count == 0 ? pageNumber : Math.Max(owned[^1], pageNumber);
-        return !FitsReferenceRow(highest, rowLen, format) ? OutOfReach(highest, rowLen, format)
-             : !hasPageStore                             ? NeedsPageStore(pageNumber)
-             : null;
+        throw new NotSupportedException($"Unknown usage-map type 0x{mapType:X2}.");
     }
 
-    private static string NeedsPageStore(int pageNumber)
-        => $"Page {pageNumber} calls for a reference-style usage map, which allocates bitmap " +
-           "pages of its own — pass a PageAllocator and PageFile so it can.";
-
-    private static string OutOfReach(int pageNumber, int rowLen, JetFormat format)
-        => $"Page {pageNumber} is past everything this usage map can address: a " +
-           $"reference-style row of {rowLen} bytes holds {BitmapPagePointers(rowLen)} bitmap " +
-           $"pages covering {PagesPerBitmapPage(format)} pages each.";
+    private static bool IsSet(byte[] page, int bitmapStart, int relativePage)
+        => (page[bitmapStart + relativePage / 8] & (1 << (relativePage % 8))) != 0;
 
     /// <summary>
-    /// Records <paramref name="pageNumber"/> in the map at <paramref name="mapRow"/> of
-    /// <paramref name="page"/> (in-place — the caller writes the page back).
-    /// <para>
-    /// An inline bitmap only addresses <c>bitmapLen * 8</c> pages from its start page — as
-    /// little as 512 pages (~2 MB) in Access-authored files — so a table in a bigger file
-    /// inevitably needs pages outside that window. Following Jackcess Java's
-    /// <c>InlineHandler.addOrRemovePageNumberOutsideRange</c>, the window first slides to
-    /// cover the whole owned span; when the span itself outgrows one bitmap the map is
-    /// promoted to reference-style, which needs <paramref name="allocator"/> and
-    /// <paramref name="file"/> to allocate and write its bitmap pages.
-    /// </para>
+    /// The highest page number in the usage map at <paramref name="mapRow"/> of page
+    /// <paramref name="umapPageNumber"/>, or -1 when it holds none: the page a table's next row, or a column's next
+    /// long value, goes to first. Reads the usage-map page and, for a reference map, the one map page that holds it.
     /// </summary>
-    public static void AddPage(byte[] page, int mapRow, int pageNumber, JetFormat format,
-                               PageAllocator? allocator = null, PageFile? file = null)
+    public static int GetLastPage(PageFile file, int umapPageNumber, int mapRow)
     {
+        var format = file.Format;
+        byte[] page = file.ReadPage(umapPageNumber);
         int rowStart = GetRowStart(page, mapRow, format);
         int rowLen   = GetRowLength(page, mapRow, format);
+        if (rowLen < 1) return -1;
 
+        byte mapType = page[rowStart];
+        if (mapType == MapTypeInline)
+        {
+            if (rowLen < 5) return -1;
+            return LastInBitmap(page, rowStart + 5, rowLen - 5, ByteUtil.GetInt(page, rowStart + 1));
+        }
+
+        if (mapType == MapTypeReference)
+        {
+            int perMapPage = PagesPerMapPage(format);
+            for (int i = (rowLen - 1) / 4 - 1; i >= 0; i--)
+            {
+                int mapPageNumber = ByteUtil.GetInt(page, rowStart + 1 + i * 4);
+                if (mapPageNumber <= 0) continue;
+                byte[] mapPage = ReadMapPage(file, mapPageNumber);
+                int last = LastInBitmap(mapPage, RefMapBitmapStart, format.PageSize - RefMapBitmapStart, i * perMapPage);
+                if (last >= 0) return last;
+            }
+            return -1;
+        }
+
+        throw new NotSupportedException($"Unknown usage-map type 0x{mapType:X2}.");
+    }
+
+    /// <summary>
+    /// Adds <paramref name="pageNumber"/> to the usage map at <paramref name="mapRow"/> of page
+    /// <paramref name="umapPageNumber"/>, and writes what changed. A page inside an inline map's window is set in
+    /// place; one outside it moves the window if every page the map holds, and the new one, still fit in one window
+    /// (starting on a multiple of 8, as Jackcess's toValidStartPage has it); otherwise the map becomes a reference
+    /// map and keeps every page it held. A reference map allocates a map page when it first needs one.
+    /// </summary>
+    /// <exception cref="NotSupportedException">
+    /// The page is beyond what the row can address as a reference map - past Jet's 2 GB in Access's rows.
+    /// </exception>
+    public static void AddPage(PageFile file, PageAllocator allocator, int umapPageNumber, int mapRow, int pageNumber)
+    {
+        if (pageNumber < 0)
+            throw new ArgumentOutOfRangeException(nameof(pageNumber));
+
+        var format = file.Format;
+        byte[] page = file.ReadPage(umapPageNumber);
+        int rowStart = GetRowStart(page, mapRow, format);
+        int rowLen   = GetRowLength(page, mapRow, format);
         if (rowLen < 5)
             throw new InvalidOperationException("Usage-map row is too small.");
-        if (pageNumber < 0)
-            throw new ArgumentOutOfRangeException(nameof(pageNumber),
-                $"Page number {pageNumber} is negative.");
 
-        bool hasPageStore = allocator is not null && file is not null;
-        if (Refuse(page, mapRow, pageNumber, format, hasPageStore) is string refusal)
-            throw new NotSupportedException(refusal);
-
-        // Past this point the add is known to be possible, so nothing below re-checks.
-        if (page[rowStart] == MapTypeReference)
+        byte mapType = page[rowStart];
+        if (mapType == MapTypeReference)
         {
-            AddToReferenceMap(page, rowStart, pageNumber, format, allocator!, file!);
+            AddToReferenceMap(file, allocator, page, umapPageNumber, rowStart, rowLen, new[] { pageNumber }, rowChanged: false);
             return;
         }
+        if (mapType != MapTypeInline)
+            throw new NotSupportedException($"Unknown usage-map type 0x{mapType:X2}.");
 
-        int bitmapLen = rowLen - 5;
         int startPage = ByteUtil.GetInt(page, rowStart + 1);
-
-        if (IsWithinWindow(pageNumber, startPage, bitmapLen))
+        int capacity  = (rowLen - 5) * 8;
+        if (pageNumber >= startPage && pageNumber - startPage < capacity)
         {
             SetBit(page, rowStart + 5, pageNumber - startPage);
+            file.WritePage(umapPageNumber, page);
             return;
         }
 
-        if (FitsAfterSlide(page, rowStart, bitmapLen, startPage, pageNumber,
-                           out int newStartPage, out var ownedPages))
+        var pages = ReadBitmap(page, rowStart + 5, rowLen - 5, startPage);
+        pages.Add(pageNumber);
+        int first = pages.Min();
+        int last  = pages.Max();
+        int newStart = first - first % 8;
+        Array.Clear(page, rowStart + 1, rowLen - 1);
+
+        // Jackcess's own test: the window must hold the span with a page to spare.
+        if (last - newStart + 1 < capacity)
         {
-            SlideWindowTo(page, rowStart, bitmapLen, newStartPage, ownedPages);
-            SetBit(page, rowStart + 5, pageNumber - newStartPage);
+            ByteUtil.PutInt(page, rowStart + 1, newStart);
+            foreach (int p in pages)
+                SetBit(page, rowStart + 5, p - newStart);
+            file.WritePage(umapPageNumber, page);
             return;
         }
 
-        PromoteToReferenceMap(page, rowStart, rowLen, ownedPages, pageNumber,
-                              format, allocator!, file!);
-    }
+        if (last / PagesPerMapPage(format) >= (rowLen - 1) / 4)
+            throw BeyondTheMap(last, rowLen, format);
 
-    /// <summary>
-    /// Clears <paramref name="pageNumber"/> from a usage map, if it is there.
-    /// <para>
-    /// Unlike <see cref="AddPage"/> this never needs to grow anything: a page outside an inline
-    /// window, or outside every bitmap page of a reference map, simply is not in the map, so there
-    /// is nothing to clear and no reason to slide or promote.
-    /// </para>
-    /// </summary>
-    /// <returns>True when a bit was actually cleared.</returns>
-    public static bool RemovePage(byte[] page, int mapRow, int pageNumber, JetFormat format,
-                                  PageFile? file = null)
-    {
-        int rowStart = GetRowStart(page, mapRow, format);
-        int rowLen   = GetRowLength(page, mapRow, format);
-        if (rowLen < 5 || pageNumber < 0) return false;
-
-        if (page[rowStart] == MapTypeReference)
-        {
-            if (file is null) return false;
-            return RemoveFromReferenceMap(page, rowStart, rowLen, pageNumber, format, file);
-        }
-
-        int bitmapLen = rowLen - 5;
-        int startPage = ByteUtil.GetInt(page, rowStart + 1);
-        if (!IsWithinWindow(pageNumber, startPage, bitmapLen)) return false;
-
-        return ClearBit(page, rowStart + 5, pageNumber - startPage);
-    }
-
-    /// <summary>Clears a page from the bitmap page of a reference map that covers it.</summary>
-    private static bool RemoveFromReferenceMap(byte[] page, int rowStart, int rowLen, int pageNumber,
-                                               JetFormat format, PageFile file)
-    {
-        int perBitmapPage = PagesPerBitmapPage(format);
-        int pointerIndex  = pageNumber / perBitmapPage;
-        if (pointerIndex < 0 || pointerIndex >= BitmapPagePointers(rowLen)) return false;
-
-        int bitmapPage = ByteUtil.GetInt(page, rowStart + 1 + pointerIndex * 4);
-        if (bitmapPage <= 0) return false;   // no bitmap page for that range, so nothing is set
-
-        byte[] bitmap = file.ReadPage(bitmapPage);
-        if (!ClearBit(bitmap, RefMapBitmapStart, pageNumber - pointerIndex * perBitmapPage))
-            return false;
-
-        file.WritePage(bitmapPage, bitmap);
-        return true;
-    }
-
-    /// <summary>Clears one bit, reporting whether it had been set.</summary>
-    private static bool ClearBit(byte[] buffer, int bitmapStart, int bitOffset)
-    {
-        int index = bitmapStart + bitOffset / 8;
-        var mask  = (byte)(1 << (bitOffset % 8));
-        if ((buffer[index] & mask) == 0) return false;
-
-        buffer[index] &= (byte)~mask;
-        return true;
-    }
-
-    /// <summary>
-    /// Works out where the window would have to start to cover both the pages already in
-    /// the map and <paramref name="pageNumber"/>, and whether one bitmap reaches that far.
-    /// Also hands back the pages it read, so a caller that goes on to slide or promote
-    /// doesn't scan the bitmap again.
-    /// </summary>
-    private static bool FitsAfterSlide(byte[] page, int rowStart, int bitmapLen,
-                                       int startPage, int pageNumber,
-                                       out int newStartPage, out List<int> ownedPages)
-    {
-        ownedPages = ReadBitmap(page, rowStart + 5, bitmapLen, startPage);
-
-        int firstPage = ownedPages.Count == 0 ? pageNumber : Math.Min(ownedPages[0],  pageNumber);
-        int lastPage  = ownedPages.Count == 0 ? pageNumber : Math.Max(ownedPages[^1], pageNumber);
-
-        newStartPage = ToValidStartPage(firstPage);
-        return lastPage - newStartPage < bitmapLen * 8;
-    }
-
-    /// <summary>
-    /// Re-bases the window on <paramref name="newStartPage"/> and re-writes every page the
-    /// map already held — Jackcess Java's <c>InlineHandler.moveToNewStartPage</c>.
-    /// </summary>
-    private static void SlideWindowTo(byte[] page, int rowStart, int bitmapLen,
-                                      int newStartPage, List<int> ownedPages)
-    {
-        Array.Clear(page, rowStart + 5, bitmapLen);
-        ByteUtil.PutInt(page, rowStart + 1, newStartPage);
-
-        foreach (int ownedPage in ownedPages)
-            SetBit(page, rowStart + 5, ownedPage - newStartPage);
-    }
-
-    /// <summary>
-    /// Turns an inline map into a reference-style one in place — Jackcess Java's
-    /// <c>promoteInlineHandlerToReferenceHandler</c>. The row keeps its slot and length;
-    /// its start-page and bitmap bytes become an array of 4-byte pointers to dedicated
-    /// bitmap pages. That lifts the map's reach from <c>bitmapLen * 8</c> pages to
-    /// pointers × pages-per-bitmap-page — 556,512 pages for the 69-byte rows
-    /// Access-authored files use, i.e. past Access's own 2 GB file limit.
-    /// </summary>
-    private static void PromoteToReferenceMap(
-        byte[] page, int rowStart, int rowLen, List<int> ownedPages, int pageNumber,
-        JetFormat format, PageAllocator allocator, PageFile file)
-    {
-        Array.Clear(page, rowStart + 1, rowLen - 1);   // drop the start page and bitmap
+        // A reference map with no map pages yet, then every page the inline map held and the new one. The row is
+        // written as a reference map only once its map pages are: until then the inline map on disk still holds
+        // every page but the new one.
         page[rowStart] = MapTypeReference;
-
-        foreach (int ownedPage in ownedPages)
-            AddToReferenceMap(page, rowStart, ownedPage, format, allocator, file);
-
-        AddToReferenceMap(page, rowStart, pageNumber, format, allocator, file);
+        AddToReferenceMap(file, allocator, page, umapPageNumber, rowStart, rowLen, pages, rowChanged: true);
     }
 
     /// <summary>
-    /// Sets <paramref name="pageNumber"/>'s bit on the bitmap page covering it, allocating
-    /// that page and storing its pointer in the row when it does not exist yet. The caller
-    /// has already established that the row can address the page.
+    /// Sets <paramref name="pageNumbers"/> in the reference map whose row is at <paramref name="rowStart"/> of
+    /// <paramref name="umapPage"/>, allocating map pages as needed. Writes each map page it touched once, then the
+    /// usage-map page when a pointer changed or <paramref name="rowChanged"/> - the row just became a reference map.
     /// </summary>
-    private static void AddToReferenceMap(
-        byte[] page, int rowStart, int pageNumber,
-        JetFormat format, PageAllocator allocator, PageFile file)
+    private static void AddToReferenceMap(PageFile file, PageAllocator allocator, byte[] umapPage, int umapPageNumber,
+                                          int rowStart, int rowLen, IEnumerable<int> pageNumbers, bool rowChanged)
     {
-        int perBitmapPage = PagesPerBitmapPage(format);
-        int pointerIndex  = pageNumber / perBitmapPage;
-        int pointerOffset = rowStart + 1 + pointerIndex * 4;
-        int bitmapPage    = ByteUtil.GetInt(page, pointerOffset);
+        var format = file.Format;
+        int perMapPage = PagesPerMapPage(format);
+        int pointers = (rowLen - 1) / 4;
+        var touched = new Dictionary<int, byte[]>();
+        bool umapChanged = rowChanged;
 
-        if (bitmapPage <= 0)   // 0 is the row's "no bitmap page yet" marker
+        foreach (int pageNumber in pageNumbers)
         {
-            bitmapPage = allocator.AllocateReferenceBitmapPage();
-            if (bitmapPage <= 0)
-                throw new InvalidOperationException(
-                    $"A usage-map bitmap page cannot live at page {bitmapPage}: the row stores " +
-                    "0 to mean 'not allocated yet', so such a pointer would read back as unset " +
-                    "and the bitmap would be silently re-allocated over. Page 0 holds the " +
-                    "database header in any real file, so this means the allocator was handed " +
-                    "an empty one.");
-            ByteUtil.PutInt(page, pointerOffset, bitmapPage);
+            int index = pageNumber / perMapPage;
+            if (index >= pointers)
+                throw BeyondTheMap(pageNumber, rowLen, format);
+
+            int pointerOffset = rowStart + 1 + index * 4;
+            int mapPageNumber = ByteUtil.GetInt(umapPage, pointerOffset);
+            if (!touched.TryGetValue(mapPageNumber, out byte[]? mapPage))
+            {
+                if (mapPageNumber <= 0)
+                {
+                    mapPageNumber = allocator.AllocatePage();
+                    mapPage = NewMapPage(format);
+                    ByteUtil.PutInt(umapPage, pointerOffset, mapPageNumber);
+                    umapChanged = true;
+                }
+                else
+                {
+                    mapPage = ReadMapPage(file, mapPageNumber);
+                }
+                touched[mapPageNumber] = mapPage;
+            }
+            SetBit(mapPage, RefMapBitmapStart, pageNumber - index * perMapPage);
         }
 
-        byte[] bitmap = file.ReadPage(bitmapPage);
-        SetBit(bitmap, RefMapBitmapStart, pageNumber - pointerIndex * perBitmapPage);
-        file.WritePage(bitmapPage, bitmap);
+        foreach (var kv in touched)
+            file.WritePage(kv.Key, kv.Value);
+        if (umapChanged)
+            file.WritePage(umapPageNumber, umapPage);
     }
+
+    /// <summary>A reference map's page: type 0x05, then 0x01 and two zero bytes, as Access and Jackcess write one.</summary>
+    private static byte[] NewMapPage(JetFormat format)
+    {
+        var page = new byte[format.PageSize];
+        page[0] = JetFormat.PageTypeUsageMap;
+        page[1] = 0x01;
+        return page;
+    }
+
+    private static NotSupportedException BeyondTheMap(int pageNumber, int rowLen, JetFormat format)
+        => new NotSupportedException(
+            $"Page {pageNumber} is beyond what this usage map can address: its {rowLen}-byte row holds " +
+            $"{(rowLen - 1) / 4} map pages of {PagesPerMapPage(format)} pages each.");
 }

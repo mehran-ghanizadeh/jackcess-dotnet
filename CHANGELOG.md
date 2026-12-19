@@ -4,6 +4,95 @@ All notable changes to JackcessDotNet are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0]
+
+### Added
+
+- **`ImportOptions.TreatNullAsBlank`** — writes a `null`/`DBNull` source value as its column's
+  blank instead of as NULL: `""` for Text and Memo, `0` for every numeric type. Off by default.
+
+  NULL and blank look identical in a datasheet and are not the same claim to a reader that
+  requires a value in every declared column — Iran's VAT return is one, so a model that leaves
+  an unused column `decimal?`/null produced a file the authority rejects. Without this the
+  caller had to retype the column as `string` just to say "blank", which loses the type.
+
+  Applied at all four of the importer's coercion points, so creating a table and appending to
+  one agree. Types with no unambiguous blank are left NULL — `ShortDateTime` (zero is
+  1899-12-30, a real date), `Guid`, `Binary` and `Ole` (an empty blob is not "no value").
+  `Boolean` needs nothing: Access has no null Boolean, the null-mask bit *is* the value.
+
+### Fixed
+
+- **Pages this library appended were still on offer to Access, which later wrote another table
+  on top of them.** Every allocation extended the file and stopped there, never touching the
+  database-wide free map at page 1 row 0. That map is not a plain list: Access reads it assuming
+  **every page past the end of its window is free** (upstream spells this out in
+  `UsageMap.GlobalInlineHandler`), and the window does not grow by itself. A template whose map
+  covered pages 0–511 therefore kept offering up every page from 512 onwards, however far the
+  file grew — appending 7712 rows took the file to 1090 pages and left 578 of them free for the
+  taking.
+
+  Nothing looked wrong until Access allocated. Reading the file back — through this library, the
+  Jet 4.0 provider or ACE — gave every row, correct and complete, because the table's own usage
+  map was right. The damage arrived the first time Access created a table: it took pages 512, 513
+  and 514, and the 37 rows living there were gone. Worse, the old table still listed those pages,
+  so their new contents decoded through the old layout as *extra* rows — a two-column
+  `(ID Long, Title Text)` table read back as 20 duplicate rows whose key was 1…20, its `ID`
+  column landing on the first `Long` of the other table's shape. A file that had verified clean
+  came back short of rows and full of duplicate keys, and the tooling reading it blamed the data.
+
+  `PageAllocator` now claims each page it hands out, sliding the window forward when the page
+  sits past it and marking the range it newly covers free — the pages that were free by omission
+  a moment earlier. Pages left below the window stay used, as upstream does. Verified end to end
+  against the case that found it: a real Access template plus 7712 appended rows, driven through
+  the importing application's own upgrade routine, keeps every row where it previously lost three
+  whole pages; unchanged across repeated appends that slide the window several times.
+
+- **Rows Access had moved were skipped by every read path, and whole tables disappeared with
+  them.** When an update makes a row outgrow its slot, Access relocates the data and leaves a
+  four-byte forwarding pointer behind — `[rowNumber (1)][pageNumber (3)]`, flagged `0x4000`.
+  All four readers treated that slot as unreadable ("overflow pointer (not supported)"), so the
+  row was lost without a word: `Table.ReadAllRows`, `Cursor`, the index-entry resolver, and —
+  worst — `SystemCatalog`, where a forwarded `MSysObjects` row erases the object outright.
+
+  In a real VAT template two ordinary tables, `EdareKol` (41 rows) and `KalaType` (12 rows),
+  had been forwarded this way. `ListTables` omitted both and `GetTable` threw *"not found in
+  this database"* for either, while Access read them perfectly. `TableExists` shares that scan,
+  so an import targeting such a table would take the create branch and write a **duplicate**.
+
+  Row-slot resolution now lives in one place (`RowSlot.Read`) and follows the chain. The trap it
+  encodes: Access marks the *target* of a pointer deleted as well, so only the slot the caller
+  named may be tested for that bit — upstream Jackcess notes the same in
+  `TableImpl.positionAtRowData`. An out-of-range or looping pointer yields no row instead of
+  throwing. Verified against the `overflow*` corpus files (7 rows, the 3rd and 5th forwarded —
+  upstream's own asserted values) and against the VAT files, whose table lists and per-table row
+  counts now match `Microsoft.ACE.OLEDB.12.0` exactly.
+
+- **Appending to a table Access authored wrote every fixed-length value after the first
+  `Boolean` column into the wrong bytes.** `RowDecoder` honoured the offset each column's
+  TDEF declares; `RowEncoder` ignored it and recomputed a tight pack, reserving a byte for
+  every non-variable column — `Boolean` included. Access stores a Boolean in the null mask
+  and gives it no fixed data at all, so from the first Boolean onwards the writer placed
+  each later column N bytes to the right of where the file said it lived, N being the
+  number of Booleans before it. Both halves of this library shifted together, so it read
+  its own output back perfectly and only Access, reading at the declared offsets, saw the
+  damage. Creating a table was never affected: those columns carry no offsets yet and the
+  tight pack is what `TableDefinition.Serialize` records for them.
+
+  The symptom is distinctive. In a VAT export table shaped
+  `… Byte, Byte, Byte, Long …` behind three Booleans, the three Byte columns all read `0`
+  while the `Long` after them read `671746049` — `0x280A0801`, which is the three missing
+  Byte values `1`, `8`, `10` followed by `0x28`, the true low byte of the Long's own
+  `1001000`. Values were never lost, only written three bytes over.
+
+  Verified by appending to a file the ACE engine wrote and reading the row back through
+  `Microsoft.ACE.OLEDB.12.0`.
+
+  Known sibling, **not** changed here: `RowEncoder` assigns variable-length columns a tight
+  var-table index the same way, ignoring `Column.VarLenTableIndex`, which `RowDecoder` does
+  honour. No file on hand exhibits a gap there — a template that had a Text column deleted
+  would — so the matching fix is unverified and deliberately left alone.
+
 ## [3.0.1]
 
 3.0.0 was built but never published: it refused to create a database for the ACE `JetVersion`

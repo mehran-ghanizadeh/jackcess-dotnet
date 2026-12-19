@@ -17,7 +17,7 @@ public sealed class PropertyMapAccessTests
         Assert.True(maps.IsEmpty);
         Assert.Equal(0, maps.Count);
         Assert.NotNull(maps.Default);
-        Assert.True(maps.Default.IsEmpty);
+        Assert.Empty(maps.Default);
     }
 
     [Fact]
@@ -60,19 +60,9 @@ public sealed class PropertyMapAccessTests
     }
 
     [Fact]
-    public void Property_RecordEquality_BasedOnFieldValues()
-    {
-        var p1 = new PropertyMap.Property("X", DataType.Text, "abc", false);
-        var p2 = new PropertyMap.Property("X", DataType.Text, "abc", false);
-        var p3 = new PropertyMap.Property("X", DataType.Text, "abd", false);
-        Assert.Equal(p1, p2);
-        Assert.NotEqual(p1, p3);
-    }
-
-    [Fact]
     public void Property_ToString_HasNameTypeValue()
     {
-        var p = new PropertyMap.Property("Description", DataType.Text, "Hello", false);
+        var p = new Property("Description", DataType.Text, "Hello", false);
         string s = p.ToString();
         Assert.Contains("Description", s);
         Assert.Contains("Text",        s);

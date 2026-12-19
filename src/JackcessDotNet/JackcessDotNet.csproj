@@ -1,15 +1,27 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net48;netstandard2.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RootNamespace>JackcessDotNet</RootNamespace>
     <AssemblyName>JackcessDotNet</AssemblyName>
-    <Version>3.0.1</Version>
-    <Description>Pure .NET 10 library for reading and writing Microsoft Access (.mdb) database files. Port of the Jackcess Java library.</Description>
-    <Authors>Mehran Ghanizadeh</Authors>
+    <!-- The package ID is not the assembly name: nuget.org's JackcessDotNet is the upstream port's
+         package (net10.0 only), so this one has an ID of its own. The assembly and namespace stay
+         JackcessDotNet, so code written against either reads the same. -->
+    <PackageId>JackcessDotNet</PackageId>
+    <!-- The release tag is the version: CI passes -p:Version from a vX.Y.Z tag (scripts/Assert-ReleaseTag.ps1),
+         and the assembly, file and package versions all follow it. This is only the untagged default, so a
+         local or branch build is plainly not a release and cannot shadow a published package in
+         ~/.nuget/packages. Do not edit it to cut a release. -->
+    <Version>4.0.0-preview.1</Version>
+    <!-- The floor a release tag is checked against. A breaking change to the public API raises it to the
+         next major in the same change, so it cannot ship as a minor or patch release. 2.0.0 because the
+         public API has changed since upstream's 1.2.2, where this repository started. -->
+    <MinimumReleaseVersion>2.0.0</MinimumReleaseVersion>
+    <Description>Pure managed library for reading and writing Microsoft Access (.mdb and .accdb) files, for .NET 10, .NET 11, .NET Framework 4.8 and .NET Standard 2.0, with no ACE or ODBC driver. A port of the Jackcess Java library whose files are checked against Access's own engine.</Description>
+    <Authors>Mehran Ghanizadeh; markmario</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <Optimize>true</Optimize>
     <LangVersion>latest</LangVersion>
@@ -27,61 +39,84 @@
     <RepositoryUrl>https://github.com/mehran-ghanizadeh/jackcess-dotnet.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
 
-    <!-- SourceLink: lets consumers step into this library's source on GitHub from their
-         debugger. The SDK has provided this since .NET 8, so there is no
-         Microsoft.SourceLink.GitHub package reference any more — these properties are
-         what it still needs. -->
+    <!-- SourceLink: lets consumers step into this library's source on GitHub from their debugger -->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
-    <!--
-      PackageReleaseNotes: a one-paragraph summary surfaced on nuget.org under
-      "Release Notes". CHANGELOG.md ships inside the package for the full
-      history; this short blurb tells consumers what's new in *this* release.
-    -->
-    <PackageReleaseNotes>
-      3.0.1 — Index maintenance is now complete and appending is no longer quadratic.
-      Rows are threaded into every index rather than only the primary key, entry
-      counts are kept current (Access answers COUNT(*) and MAX from an index),
-      delete and update move or remove entries instead of leaving them behind, and
-      leaves, prefix-compressed pages and full nodes all split correctly — including
-      in trees Access wrote, where the new root used to be recorded against the wrong
-      index because Access does not order a TDEF's index-data blocks to match its
-      slots. New: creating secondary indexes (ascending or descending, single or
-      composite, backfilled), uniqueness enforced on insert, definitions spanning
-      several pages, and reading, writing, updating and removing complex-column values
-      (multi-value, attachments, memo history). Inserting now uses the table's
-      free-space map instead of reading every page it owns, and space from deleted rows
-      is reclaimed. Breaking: IndexWriter's per-index methods take an Index rather than
-      an ordinal. Database.Create still accepts the ACE JetVersion members and still
-      writes a Jet 4 database for them, which Access opens whatever the extension.
-      See CHANGELOG.md.
-    </PackageReleaseNotes>
+    <!-- nuget.org shows this under "Release Notes"; the full history ships in CHANGELOG.md. -->
+    <PackageReleaseNotes>See CHANGELOG.md in the package, or https://github.com/markmario/jackcess-dotnet/blob/main/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="..\..\README.md"     Pack="true" PackagePath="\" />
     <None Include="..\..\LICENSE"       Pack="true" PackagePath="\" />
+    <!-- Apache-2.0 section 4: the licence and the attribution notices travel with every copy. -->
+    <None Include="..\..\NOTICE"        Pack="true" PackagePath="\" />
     <None Include="..\..\CHANGELOG.md"  Pack="true" PackagePath="\" />
     <None Include="..\..\jackcess.png"  Pack="true" PackagePath="\" />
   </ItemGroup>
 
-  <!--
-    No PackageReference items: System.Text.Encoding.CodePages (for the legacy Windows
-    code pages Jet stores text in) and SourceLink are both part of the .NET 10 SDK and
-    shared framework, so referencing them explicitly earns NU1510. This library has no
-    third-party dependencies.
-  -->
+  <!-- The public API is recorded in PublicAPI.Shipped.txt (what a release has
+       published) and PublicAPI.Unshipped.txt (what has changed since), and the
+       build fails when the code and the files disagree: a public type or member
+       added, changed or removed shows as a diff of those files. The four target
+       frameworks have the same API, so they share one pair of files.
+       The version is pinned here because this repository builds on its own,
+       with no central package management. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="All" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+  <PropertyGroup>
+    <!-- RS0016/RS0017: an API that is not recorded, or a recorded one that is gone.
+         RS0036/RS0037/RS0041: nullability is part of what is recorded.
+         RS0022: a constructor that would let a caller derive from a class.
+         RS0024/RS0025/RS0048/RS0050: the files themselves are wrong. -->
+    <WarningsAsErrors>$(WarningsAsErrors);RS0016;RS0017;RS0022;RS0024;RS0025;RS0036;RS0037;RS0041;RS0048;RS0050</WarningsAsErrors>
+  </PropertyGroup>
 
+  <!-- Every public type and member has XML documentation, and the package carries it as
+       JackcessDotNet.xml beside each assembly, which is where an editor's IntelliSense reads it.
+       CS1591: a public type or member without documentation fails the build. -->
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591</WarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- net48 and netstandard2.0 support: framework references plus packages backfilling BCL types
+       (Span/Memory/BinaryPrimitives, ValueTuple, HashCode). See Util/FrameworkCompat.cs. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48' OR '$(TargetFramework)' == 'netstandard2.0'">
+    <Reference Include="System.ComponentModel.DataAnnotations" Condition="'$(TargetFramework)' == 'net48'" />
+    <PackageReference Include="System.ComponentModel.Annotations" Version="5.0.0" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
+    <!-- The legacy code pages (cp1252 etc.). .NET Framework has them in-box, and .NET 10 and 11 have
+         this provider in the framework itself, so only the netstandard2.0 assembly needs the package:
+         it is the one a .NET 8 or 9 application loads (see JetFormat.InitEncodings). -->
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
+    <PackageReference Include="System.Memory" Version="4.6.0" />
+    <PackageReference Include="Microsoft.Bcl.HashCode" Version="6.0.0" />
+    <!-- Source-generates language-support polyfills (Index/Range, required
+         members, init-only setters, ...) for down-level targets. -->
+    <PackageReference Include="PolySharp" Version="1.14.1" PrivateAssets="All" />
+  </ItemGroup>
+
+  <!-- The assembly is not strong-named (a release refuses one), so this names no public key: a build that
+       signs it fails here (CS1726). -->
   <ItemGroup>
     <InternalsVisibleTo Include="JackcessDotNet.Tests" />
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Resources\\empty.mdb" />
     <EmbeddedResource Include="Resources\\empty2003.mdb" />
+    <!-- Made by DAO (tools/empty-databases.ps1), not copied from Jackcess: see DatabaseHeader. -->
+    <EmbeddedResource Include="Resources\\empty2007.accdb" />
+    <EmbeddedResource Include="Resources\\empty2010.accdb" />
     <EmbeddedResource Include="Resources\\index_codes_genleg.txt" />
     <EmbeddedResource Include="Resources\\index_codes_ext_genleg.txt" />
+    <EmbeddedResource Include="Resources\\index_codes_gen.txt" />
+    <EmbeddedResource Include="Resources\\index_codes_ext_gen.txt" />
+    <EmbeddedResource Include="Resources\\index_codes_gen_97.txt" />
+    <EmbeddedResource Include="Resources\\index_mappings_ext_gen_97.txt" />
   </ItemGroup>
 
 </Project>

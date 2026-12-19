@@ -1,13 +1,12 @@
 namespace JackcessDotNet;
 
 /// <summary>
-/// Read-only metadata for a real (B-tree) index defined on a table.
-///
-/// Each entry in <see cref="Columns"/> participates in the composite sort key,
-/// in declaration order. Index trees rooted at <see cref="RootPageNumber"/> are
-/// not yet traversed by this library for Access-authored files (see B-step2/3);
-/// the metadata is exposed today so callers can introspect schemas and so the
-/// future B-tree walker has the entry points it needs.
+/// An index a table has: one Access made, or one the table was given (<see cref="IndexDefinition"/>). Read from
+/// a table (<see cref="Table.Indexes"/>) and never made by a caller.
+/// <para>
+/// Each of <see cref="Columns"/> is part of the index's key, in key order. The index is kept as the table's
+/// rows change, and searched by <see cref="IndexCursor"/>, when its keys are ones this library writes.
+/// </para>
 /// </summary>
 public sealed class Index
 {
@@ -17,58 +16,59 @@ public sealed class Index
     /// <summary>Columns participating in the sort key, in declaration order.</summary>
     public IReadOnlyList<IndexColumn> Columns { get; }
 
-    /// <summary>
-    /// Page number of the index's root page (node or leaf). Updated in place when an insert
-    /// splits the root and a new level is promoted above it, so an in-memory definition stays
-    /// usable after the TDEF has been patched.
-    /// </summary>
-    public int RootPageNumber { get; internal set; }
+    /// <summary>Page number of the index's root page (node or leaf).</summary>
+    internal int RootPageNumber { get; }
 
     /// <summary>
-    /// The slot's logical index number — what a foreign-key reference in another table's
-    /// TDEF points at. This is <em>not</em> a position in any array; see
-    /// <see cref="IndexDataNumber"/> for the one that is.
+    /// Ordinal of this index inside the TDEF (matches the index slot's
+    /// <c>indexDataNumber</c>, which the foreign-key reference points at).
     /// </summary>
-    public int IndexNumber { get; }
-
-    /// <summary>
-    /// Which index-data block in the TDEF holds this index's tree: the position of its
-    /// row-count block (in the section before the columns) and of its column block (in the
-    /// section after them). Several logical indexes may share one data block, and the slot
-    /// order need not match the block order — Access commonly writes the primary key as the
-    /// last slot while its tree lives in the first block. Anything that seeks a per-index
-    /// field inside the TDEF must offset by this, never by the index's position in
-    /// <see cref="TableDefinition.Indexes"/>.
-    /// </summary>
-    public int IndexDataNumber { get; }
+    internal int IndexNumber { get; }
 
     /// <summary>Raw index-flags byte from the index column block.</summary>
-    public byte Flags { get; }
+    internal byte Flags { get; }
 
     /// <summary>Index type byte from the logical-index slot (1 = primary key, 2 = foreign key, 0 = regular).</summary>
-    public byte IndexType { get; }
+    internal byte IndexType { get; }
 
+    /// <summary>
+    /// The index's block among the TDEF's index blocks (its index data number):
+    /// where its root page is recorded. Not the same as <see cref="IndexNumber"/>:
+    /// MSysObjects lists Id first and keeps ParentIdName's block first.
+    /// </summary>
+    internal int IndexDataNumber { get; }
+
+    /// <summary>The usage map listing the index's pages: its page (0 when it has none) and row.</summary>
+    internal int UsedPagesUmapPage { get; }
+    internal int UsedPagesUmapRow  { get; }
+
+    /// <summary>Whether the index is the table's primary key.</summary>
     public bool IsPrimaryKey => IndexType == 1;
+    /// <summary>Whether the index is one Access keeps for a relationship, on either of its tables.</summary>
     public bool IsForeignKey => IndexType == 2;
+    /// <summary>Whether the index refuses a second row with the same values: a primary key always does.</summary>
     public bool IsUnique     => IsPrimaryKey || (Flags & 0x01) != 0;
-    public bool IgnoresNulls => (Flags & 0x02) != 0;
+    /// <summary>Whether the index holds no entry for a row whose index columns are all null.</summary>
+    public bool IgnoreNulls  => (Flags & 0x02) != 0;
+    /// <summary>Whether the index refuses a row with a null in any of its columns.</summary>
     public bool IsRequired   => (Flags & 0x08) != 0;
 
     internal Index(string name, IReadOnlyList<IndexColumn> columns, int rootPageNumber,
-                   int indexNumber, byte flags, byte indexType, int indexDataNumber = 0)
+                   int indexNumber, byte flags, byte indexType,
+                   int indexDataNumber = 0, int usedPagesUmapPage = 0, int usedPagesUmapRow = 0)
     {
-        Name            = name;
-        Columns         = columns;
-        RootPageNumber  = rootPageNumber;
-        IndexNumber     = indexNumber;
-        Flags           = flags;
-        IndexType       = indexType;
-        // Only the TDEF reader builds real index metadata, and it always knows the block; the
-        // default covers the single-index definitions tests hand-assemble, where slot 0's tree
-        // is necessarily block 0.
-        IndexDataNumber = indexDataNumber;
+        Name              = name;
+        Columns           = columns;
+        RootPageNumber    = rootPageNumber;
+        IndexNumber       = indexNumber;
+        Flags             = flags;
+        IndexType         = indexType;
+        IndexDataNumber   = indexDataNumber;
+        UsedPagesUmapPage = usedPagesUmapPage;
+        UsedPagesUmapRow  = usedPagesUmapRow;
     }
 
+    /// <summary>The index as its name, kind, columns and root page.</summary>
     public override string ToString()
         => $"{Name} [{IndexType switch { 1 => "PK", 2 => "FK", _ => "IDX" }}] " +
            $"on ({string.Join(", ", Columns)}) root=p{RootPageNumber}";
@@ -83,9 +83,9 @@ public sealed class IndexColumn
     public Column Column { get; }
 
     /// <summary>Raw flags byte from the index column block.</summary>
-    public byte Flags { get; }
+    internal byte Flags { get; }
 
-    /// <summary>True when the column is sorted ascending in this index (bit 0 of <see cref="Flags"/>).</summary>
+    /// <summary>Whether the column sorts ascending in the index; <c>false</c> when it sorts descending.</summary>
     public bool IsAscending => (Flags & 0x01) != 0;
 
     internal IndexColumn(Column column, byte flags)
@@ -94,6 +94,7 @@ public sealed class IndexColumn
         Flags  = flags;
     }
 
+    /// <summary>The column's name and the way it sorts.</summary>
     public override string ToString()
         => $"{Column.Name}{(IsAscending ? " ASC" : " DESC")}";
 }

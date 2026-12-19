@@ -1,0 +1,91 @@
+# What DAO.DBEngine.120 (32-bit) reads of access97-cp1258.mdb, made with code page 1258 by tools/access97-code-page-fixture.ps1, with each code page it was read with first on each line. \N is a null.
+1258	table	ThànhPhố
+1258	column	ThànhPhố	Id
+1258	column	ThànhPhố	Tên
+1258	index	ThànhPhố	PrimaryKey	Id
+1258	index	ThànhPhố	TheoTên	Tên
+1258	tabledef	ThànhPhố	ThànhPhố
+1258	tabledef	THÀNHPHỐ	ThànhPhố
+1258	tabledef	thànhphố	ThànhPhố
+1258	row	1	Hà Nội
+1258	row	2	Hồ Chí Minh
+1258	row	3	Đà Nẵng
+1258	row	4	Huế
+1258	row	5	Việt
+1258	row	6	ở
+1258	row	7	café
+1258	row	8	??????
+1258	row	9	Abc
+1258	seek	Hà Nội	1
+1258	seek	HÀ NỘI	1
+1258	seek	hà nội	1
+1258	seek	Hồ Chí Minh	2
+1258	seek	HỒ CHÍ MINH	2
+1258	seek	hồ chí minh	2
+1258	seek	Đà Nẵng	3
+1258	seek	ĐÀ NẴNG	3
+1258	seek	đà nẵng	3
+1258	seek	Huế	4
+1258	seek	HUẾ	4
+1258	seek	huế	4
+1258	seek	Việt	5
+1258	seek	VIỆT	5
+1258	seek	việt	5
+1258	seek	ở	6
+1258	seek	Ở	6
+1258	seek	café	7
+1258	seek	CAFÉ	7
+1258	seek	Москва	8
+1258	seek	МОСКВА	8
+1258	seek	москва	8
+1258	seek	Abc	9
+1258	seek	ABC	9
+1258	seek	abc	9
+1258	seek	Hà Nội	-
+1258	seek	Huế	-
+1258	seek	ở	-
+1252	table	ThaÌnhPhôì
+1252	column	ThaÌnhPhôì	Id
+1252	column	ThaÌnhPhôì	Tên
+1252	index	ThaÌnhPhôì	PrimaryKey	Id
+1252	index	ThaÌnhPhôì	TheoTên	Tên
+1252	tabledef	ThànhPhố	-
+1252	tabledef	THÀNHPHỐ	-
+1252	tabledef	thànhphố	-
+1252	row	1	HaÌ Nôòi
+1252	row	2	HôÌ Chiì Minh
+1252	row	3	ÐaÌ NãÞng
+1252	row	4	Huêì
+1252	row	5	Viêòt
+1252	row	6	õÒ
+1252	row	7	café
+1252	row	8	??????
+1252	row	9	Abc
+1252	seek	Hà Nội	-
+1252	seek	HÀ NỘI	-
+1252	seek	hà nội	-
+1252	seek	Hồ Chí Minh	-
+1252	seek	HỒ CHÍ MINH	-
+1252	seek	hồ chí minh	-
+1252	seek	Đà Nẵng	-
+1252	seek	ĐÀ NẴNG	-
+1252	seek	đà nẵng	-
+1252	seek	Huế	-
+1252	seek	HUẾ	-
+1252	seek	huế	-
+1252	seek	Việt	-
+1252	seek	VIỆT	-
+1252	seek	việt	-
+1252	seek	ở	-
+1252	seek	Ở	-
+1252	seek	café	7
+1252	seek	CAFÉ	7
+1252	seek	Москва	8
+1252	seek	МОСКВА	8
+1252	seek	москва	8
+1252	seek	Abc	9
+1252	seek	ABC	9
+1252	seek	abc	9
+1252	seek	Hà Nội	-
+1252	seek	Huế	-
+1252	seek	ở	-

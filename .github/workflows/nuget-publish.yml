@@ -1,68 +1,29 @@
-name: build & publish
+name: Retired publish workflow (keep disabled)
+
+# Kept on purpose, with nothing to run, and DISABLED in the repository's Actions settings. Never enable it,
+# never delete it, and never put a workflow back at this path.
+#
+# GitHub runs a tag's workflow from the commit the tag points at. Every commit before this file was retired carries
+# upstream's release job here: on any v* tag it built that commit and pushed it to nuget.org with no check of the tag
+# at all. A tag on one of those commits would publish whatever it builds. Disabling the workflow at this path stops it
+# on every commit at once, old ones included, so a tag on an old commit runs nothing. Releases now run from
+# publish.yml, which checks the tag first, and which fails while this one is enabled (its retired-workflow job).
+#
+# Disable it by file name:
+#   gh workflow disable nuget-publish.yml --repo markmario/jackcess-dotnet
+#   gh api repos/markmario/jackcess-dotnet/actions/workflows/nuget-publish.yml --jq .state    -> disabled_manually
 
 on:
-  push:
-    branches: [main]
-    tags:     ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    runs-on: windows-latest
+  retired:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # sourcelink needs full history
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Restore
-        run: dotnet restore JackcessDotNet.slnx
-
-      - name: Build
-        run: dotnet build JackcessDotNet.slnx --configuration Release --no-restore
-
-      - name: Test
-        # Skip on v* tag pushes: tag pushes are deliberate releases, and several
-        # corpus-dependent tests rely on local fixtures at D:/Projects/jackcess-*
-        # that aren't present on GitHub-hosted runners. PR/main pushes still test.
-        if: "!startsWith(github.ref, 'refs/tags/v')"
-        run: dotnet test JackcessDotNet.slnx --configuration Release --no-build --verbosity normal
-
-      - name: Upload package artifact
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: nupkg
-          path: |
-            artifacts/*.nupkg
-            artifacts/*.snupkg
-          if-no-files-found: error
-
-  publish:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
-    environment: nuget   # optional GitHub Environment with manual approval
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: nupkg
-          path: artifacts
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Push to nuget.org
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+      - name: Retired
         run: |
-          dotnet nuget push artifacts/*.nupkg `
-              --api-key $env:NUGET_API_KEY `
-              --source https://api.nuget.org/v3/index.json `
-              --skip-duplicate
+          echo "This workflow is retired: releases run from .github/workflows/publish.yml."
+          exit 1

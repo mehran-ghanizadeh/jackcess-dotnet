@@ -3,76 +3,105 @@ using JackcessDotNet.Util;
 namespace JackcessDotNet;
 
 /// <summary>
-/// Writes B-tree index pages in real Access on-disk format and maintains the tree
-/// shape across inserts.
+/// Adds entries to, and takes them out of, an index's B-tree the way Access writes
+/// one, so Access reads the tree and can go on adding to it: every index of a table,
+/// whoever made it (<see cref="TableIndexes"/> says which entries a row has), and
+/// MSysObjects' and MSysACEs' indexes when a table is created.
 ///
-/// Tree shape produced today:
-///   • Root starts as a leaf page (type 0x04) for small indexes that fit on one page.
-///   • On the first leaf overflow, root is promoted to a node page (type 0x03)
-///     pointing at the original leaf (now left half) plus the new sibling leaf
-///     (right half).
-///   • Subsequent overflows split a leaf, update the corresponding node entry's
-///     key to the new left-max, and add a new node entry for the right sibling.
-///   • The depth is currently capped at 2 (root node + leaves). When the root
-///     node itself fills, we throw — a 3-level tree needs recursive node splits,
-///     deferred to a future slice.
+/// Access's rules, as its own pages show them:
+///   • A leaf's entries are sorted by key, then by row pointer; each is the key
+///     followed by the row's page (3 bytes, big-endian) and row (1 byte).
+///   • A node holds, for each child but its last, a copy of the last entry under
+///     that child followed by the child's page (4 bytes, big-endian). The last
+///     child has no entry: the node's tail pointer leads to it.
+///   • Every level is a list linked through prev/next; 0 is "no page".
+///   • A page's header names its table's TDEF page and (Jet4) its height above
+///     the leaves.
+///   • Every page of an index is in the index's used-pages usage map.
 ///
-/// Within a single page:
-///   • Leaves carry entries sorted ascending by key bytes (so Access can binary-
-///     search them).
-///   • Node entries are also sorted; each entry's key is the LARGEST key in its
-///     subtree (matches the descent convention <see cref="IndexReader"/> uses).
+/// A page stores the bytes all its keys begin with once, as Access does: the first
+/// entry is written in full, the rest without that prefix, whose length the page
+/// header holds (Jackcess takes it the same way, from the first and last keys).
+/// A full Access page holds more entries than would fit written out in full, so
+/// every page is written that way. A page that does not fit, after any change,
+/// splits - in two, or, where a key sharing nothing with its neighbours undoes the
+/// packing, into as many pieces as halving takes - and its parent gains an entry
+/// for each new piece; a parent that overflows splits the same way. The root keeps
+/// its page, as Jackcess's does: when it splits, its entries move to new pages
+/// beneath it and it becomes the node above them, and a root left with one child
+/// takes that child's entries back, as often as that leaves it with one child. So
+/// the TDEF's root, and every copy of it a reader or writer holds, stays right.
 ///
-/// On a root change (initial leaf-to-node promotion), the index's
-/// <c>rootPage</c> field inside the TDEF's index column block is patched so the
-/// next <see cref="Database.Open"/> sees the new root.
+/// Pages written by earlier versions of this library (an entry for every child,
+/// each with row pointer 0, and no tail; 0xFFFFFFFF for "no page"; no TDEF named)
+/// are read either way and brought to these rules, children and all, when the
+/// tree is changed.
 /// </summary>
-public sealed class IndexWriter
+internal sealed class IndexWriter
 {
-    private const int  NoPage         = unchecked((int)0xFFFFFFFF);
-    private const byte AscStartFlag   = 0x7F;
-    private const byte DescStartFlag  = 0x80;
-    private const byte DescNullFlag   = 0xFF;
-    private const byte AscNullFlag    = 0x00;
-    /// <summary>
-    /// How many levels a descent will follow before treating the tree as corrupt. Jet indexes are
-    /// far shallower than this — a 4 KB page fits hundreds of children, so three levels already
-    /// address tens of millions of rows — so the bound only stops a cycle from spinning forever.
-    /// </summary>
-    private const int  MaxTreeDepth   = 32;
-
-    private const int  LeafTrailerLen = 4;   // 3-byte BE page + 1-byte row
-    private const int  NodeTrailerLen = 8;   // leaf trailer + 4-byte BE sub-page
+    private const int LeafTrailerLen = 4;   // 3-byte BE page + 1-byte row
+    private const int NodeTrailerLen = 8;   // leaf trailer + 4-byte BE child page
+    private const int OffsetTdefPage = 4;
+    private const int OldNoPage      = unchecked((int)0xFFFFFFFF);
 
     private readonly PageFile      _file;
     private readonly PageAllocator _allocator;
+    private readonly JetFormat     _format;
+
+    // The index pages this writer has read, when it is asked to keep them (RememberPagesRead): a row is looked
+    // for in a unique index before it is written and entered in it after, down the same pages, and nothing
+    // changes an index in between. A page this writer writes is forgotten.
+    private Dictionary<int, byte[]>? _remembered;
+
+    /// <summary>
+    /// Keeps each index page read from here on, so that an entry added through this writer after a search
+    /// through it reads no page twice. For one row's check and entry only: pages another writer changes
+    /// meanwhile are not seen.
+    /// </summary>
+    internal void RememberPagesRead() => _remembered ??= new Dictionary<int, byte[]>();
+
+    /// <summary>Forgets every page kept: the file may hold other bytes for them, as after a change that was undone.</summary>
+    internal void ForgetPagesRead() => _remembered?.Clear();
+
+    private byte[] ReadRaw(int pageNumber)
+    {
+        if (_remembered is null) return _file.ReadPage(pageNumber);
+        if (!_remembered.TryGetValue(pageNumber, out var raw))
+            _remembered[pageNumber] = raw = _file.ReadPage(pageNumber);
+        return (byte[])raw.Clone();
+    }
+
+    private void WriteRaw(int pageNumber, byte[] page)
+    {
+        _remembered?.Remove(pageNumber);
+        _file.WritePage(pageNumber, page);
+    }
 
     public IndexWriter(PageFile file, PageAllocator allocator)
     {
         _file      = file      ?? throw new ArgumentNullException(nameof(file));
         _allocator = allocator ?? throw new ArgumentNullException(nameof(allocator));
+        _format    = file.Format;
     }
 
-    // ── Public API ────────────────────────────────────────────────────────────
+    // ── Primary keys ─────────────────────────────────────────────────────────
 
     /// <summary>Allocates a fresh, empty leaf page and returns its page number.</summary>
-    public int CreateEmptyLeafPage()
+    public int CreateEmptyLeafPage() => CreateEmptyLeafPage(tdefPage: 0);
+
+    internal int CreateEmptyLeafPage(int tdefPage)
     {
-        int pn = _allocator.AllocatePage();
-        _file.WritePage(pn, BuildEmptyIndexPage(_file.Format, isLeaf: true));
-        return pn;
+        var page = new IndexPage(_allocator.AllocatePage(), isLeaf: true, raw: null) { Tdef = tdefPage };
+        Write(page);
+        return page.Number;
     }
 
     public int CreatePrimaryKeyIndex(TableDefinition table, string indexName)
-        => CreateEmptyLeafPage();
+        => CreateEmptyLeafPage(table.TdefPageNumber);
 
-    /// <summary>
-    /// Composite-PK companion to <see cref="CreatePrimaryKeyIndex(TableDefinition, string)"/>.
-    /// The index layout is identical to a single-column PK — the difference is
-    /// only in how key bytes get encoded on insertion.
-    /// </summary>
+    /// <summary>Composite-key companion of <see cref="CreatePrimaryKeyIndex(TableDefinition, string)"/>.</summary>
     public int CreatePrimaryKeyIndex(TableDefinition table, IReadOnlyList<string> pkColumns)
-        => CreateEmptyLeafPage();
+        => CreateEmptyLeafPage(table.TdefPageNumber);
 
     public int? FindRowByPrimaryKey(TableDefinition table, object primaryKeyValue)
     {
@@ -81,887 +110,1016 @@ public sealed class IndexWriter
         return null;
     }
 
-    /// <summary>
-    /// Composite-PK variant of <see cref="FindRowByPrimaryKey"/>. Encodes all
-    /// values together and searches the tree once for the concatenated key.
-    /// </summary>
+    /// <summary>Composite-key variant of <see cref="FindRowByPrimaryKey(TableDefinition, object)"/>.</summary>
     public int? FindRowByPrimaryKey(TableDefinition table, IReadOnlyList<object?> values)
     {
-        byte[] key = EncodeCompositeKeyBytes(values);
-        foreach (int rowPtr in EnumerateRowPointersForKeyBytes(table, key))
+        if (table.PrimaryKeyIndexPage == 0) return null;
+        foreach (int rowPtr in RowPointersForKey(table.PrimaryKeyIndexPage, PrimaryKeyBytes(table, values)))
             return rowPtr;
         return null;
     }
 
     /// <summary>
-    /// Walks the tree rooted at <see cref="TableDefinition.PrimaryKeyIndexPage"/>
-    /// and yields rowPtrs for every entry whose key bytes equal the encoded form
-    /// of <paramref name="primaryKeyValue"/>. Visits siblings via the leaf chain
-    /// after the first matching leaf so duplicate keys (left by Update/Delete) are
-    /// all reported.
+    /// Every row pointer the primary key holds under <paramref name="primaryKeyValue"/>,
+    /// including those an update left behind (callers check the row).
     /// </summary>
     public IEnumerable<int> EnumerateRowPointersForKey(TableDefinition table, object primaryKeyValue)
-        => EnumerateRowPointersForKeyBytes(table, EncodeKeyBytes(primaryKeyValue));
-
-    /// <summary>
-    /// Internal scan over the B-tree for the encoded key bytes. Shared between
-    /// the single-column and composite-PK lookup paths.
-    /// </summary>
-    private IEnumerable<int> EnumerateRowPointersForKeyBytes(TableDefinition table, byte[] search)
     {
-        if (table.PrimaryKeyIndexPage == 0) yield break;
-        var format = _file.Format;
-
-        // Descend from root to the leaf that should contain the key.
-        int curLeaf = DescendToLeaf(table.PrimaryKeyIndexPage, search);
-        while (curLeaf > 0 && curLeaf != NoPage)
-        {
-            byte[] page = _file.ReadPage(curLeaf);
-            foreach (var entry in ReadEntries(page, format, isLeaf: true))
-            {
-                if (entry.KeyBytes.Length != search.Length) continue;
-                bool match = true;
-                for (int i = 0; i < search.Length; i++)
-                    if (entry.KeyBytes[i] != search[i]) { match = false; break; }
-                if (match) yield return entry.RowPtr;
-            }
-            int next = ByteUtil.GetInt(page, format.OffsetNextIndexPage);
-            if (next == NoPage || next <= 0) break;   // 0 terminates, as Access writes it
-            // Stop scanning siblings once the leaf's first key is past the search key
-            // (entries are sorted ascending — no further matches possible).
-            curLeaf = next;
-            byte[] nextPage = _file.ReadPage(curLeaf);
-            var firstEntry = ReadEntries(nextPage, format, isLeaf: true).FirstOrDefault();
-            if (firstEntry.KeyBytes is null) break;
-            if (CompareBytes(firstEntry.KeyBytes, search) > 0) break;
-        }
+        if (table.PrimaryKeyIndexPage == 0) return Array.Empty<int>();
+        return RowPointersForKey(table.PrimaryKeyIndexPage, PrimaryKeyBytes(table, new[] { primaryKeyValue }));
     }
 
     /// <summary>
-    /// Inserts a new (key, rowPtr) pair into the B-tree, splitting + promoting
-    /// when necessary. May change <see cref="TableDefinition.PrimaryKeyIndexPage"/>
-    /// if the root splits.
+    /// Adds a (key, row) entry to the table's primary key. The root stays on its page
+    /// (see the class summary), so <see cref="TableDefinition.PrimaryKeyIndexPage"/> and
+    /// the TDEF stay right, for this table object and any other.
     /// </summary>
     public void InsertPrimaryKey(TableDefinition table, object primaryKeyValue, int rowPointer)
-        => InsertPrimaryKeyBytes(table, EncodeKeyBytes(primaryKeyValue), rowPointer);
+        => InsertPrimaryKey(table, new[] { primaryKeyValue }, rowPointer);
 
-    /// <summary>
-    /// Composite-PK variant. Encodes the multi-column key (single ascending
-    /// flag prefix + per-column bytes) and inserts it into the same B-tree.
-    /// </summary>
+    /// <summary>Composite-key variant of <see cref="InsertPrimaryKey(TableDefinition, object, int)"/>.</summary>
     public void InsertPrimaryKey(TableDefinition table, IReadOnlyList<object?> values, int rowPointer)
-        => InsertPrimaryKeyBytes(table, EncodeCompositeKeyBytes(values), rowPointer);
-
-    /// <summary>
-    /// Inserts (key → rowPointer) into the B-tree rooted at <paramref name="rootPage"/>,
-    /// for an index other than the table's primary key.
-    /// <para>
-    /// Needed to keep a system table's indexes in step when a row is appended to it: Access
-    /// enumerates database objects through MSysObjects' <c>ParentIdName</c> index, so a row
-    /// that is on the data page but absent from that index is invisible to Access even
-    /// though this library's own full page scan still finds it.
-    /// </para>
-    /// </summary>
-
-    /// <summary>
-    /// Whether adding this entry would exceed what this writer can maintain. Reads only; nothing
-    /// is modified.
-    /// <para>
-    /// Almost nothing does any more. A leaf split is written in Access's own shape, in a tree this
-    /// library grew and in one Access wrote; a page Access <em>prefix-compressed</em> is expanded
-    /// by <see cref="ReadEntries"/> and re-emitted in full with a zeroed prefix count, which
-    /// Access reads; and a full node splits in two under a new level. All three were refused at
-    /// some point, the first two on measurements taken while a separate bug was cross-wiring index
-    /// roots between index-data blocks — once that was fixed, each verified clean against the ACE
-    /// engine.
-    /// </para>
-    /// <para>
-    /// What remains is the one case no split can fix: a single entry too large to share a page
-    /// with any other, which needs three entries' worth of room to split a node. Jet caps an index
-    /// key at 255 bytes, so this is unreachable on a 2 KB or 4 KB page and the check is a
-    /// backstop rather than a real limit.
-    /// </para>
-    /// </summary>
-    public bool WouldExceedIndexCapacity(TableDefinition table, Index index,
-                                         IReadOnlyList<object?> values)
-    {
-        if (table is null) throw new ArgumentNullException(nameof(table));
-        if (index is null) throw new ArgumentNullException(nameof(index));
-
-        if (index.RootPageNumber <= 0) return false;
-
-        var format          = _file.Format;
-        int entriesAreaSize = format.PageSize - format.OffsetIndexEntryMask - format.SizeIndexEntryMask;
-
-        // A node needs a separator plus a child on each side, so three of these have to fit.
-        int nodeEntrySize = EncodeEntryKey(values, index).Length + NodeTrailerLen;
-        return nodeEntrySize * 3 > entriesAreaSize;
-    }
-
-    /// <summary>
-    /// Adds <paramref name="delta"/> to the entry count Access keeps for an index, in the
-    /// index-definition block at the top of the TDEF.
-    /// <para>
-    /// Access answers <c>COUNT(*)</c> and <c>MAX(…)</c> from an index rather than by scanning,
-    /// and a count of zero against a tree that actually holds entries makes it fail those with
-    /// "Invalid argument" — even though a seek through the same index works.
-    /// </para>
-    /// </summary>
-    public void IncrementIndexRowCount(TableDefinition table, Index index, int delta = 1)
-        => IncrementIndexRowCountForDataBlock(table, index.IndexDataNumber, delta);
-
-    /// <summary>
-    /// The same increment addressed by index-data block rather than by an <see cref="Index"/>,
-    /// for a table created in this session: its TDEF blocks have not been read back yet, so it
-    /// has no <see cref="Index"/> metadata, only the one block it just wrote.
-    /// </summary>
-    public void IncrementIndexRowCountForDataBlock(TableDefinition table, int dataBlockNumber, int delta = 1)
-    {
-        var format = _file.Format;
-        byte[] page = _file.ReadPage(table.TdefPageNumber);
-
-        int numIndexes = ByteUtil.GetInt(page, format.TdefOffsetNumIndexes);
-        if (numIndexes < 1 || dataBlockNumber < 0 || dataBlockNumber >= numIndexes) return;
-
-        // Block layout: 4 unknown bytes, then the 4-byte entry count.
-        int countOffset = format.SizeTdefHeader + dataBlockNumber * format.SizeIndexDefinition + 4;
-        if (countOffset + 4 > page.Length) return;
-
-        ByteUtil.PutInt(page, countOffset, ByteUtil.GetInt(page, countOffset) + delta);
-        _file.WritePage(table.TdefPageNumber, page);
-    }
-
-    /// <summary>
-    /// Removes the entry for (<paramref name="values"/>, <paramref name="rowPointer"/>) from an
-    /// index, and refreshes the ancestor keys the removal invalidates.
-    /// <para>
-    /// A node entry carries the greatest key in its child's subtree, so dropping a leaf's greatest
-    /// entry leaves the parent claiming a range the leaf no longer covers. A search inside that gap
-    /// then descends into this leaf and finds nothing, even though the key lives in the next one —
-    /// so every node on the path back up has its entry re-derived from the child it points at.
-    /// </para>
-    /// <para>
-    /// Pages are not merged when they empty out; an empty leaf keeps its place in the chain. Access
-    /// tolerates that (it leaves empty pages behind too) and merging would need the sibling
-    /// redistribution this writer has no other use for.
-    /// </para>
-    /// </summary>
-    /// <returns>True when an entry was found and removed.</returns>
-    public bool RemoveFromIndex(TableDefinition table, Index index,
-                               IReadOnlyList<object?> values, int rowPointer)
-    {
-        if (table is null) throw new ArgumentNullException(nameof(table));
-        if (index is null) throw new ArgumentNullException(nameof(index));
-        if (values is null || values.Count == 0) return false;
-        if (index.RootPageNumber <= 0) return false;
-
-        var    format   = _file.Format;
-        byte[] keyBytes = EncodeEntryKey(values, index);
-
-        var (nodes, leafPage) = DescendPath(index.RootPageNumber, keyBytes);
-
-        byte[] leaf    = _file.ReadPage(leafPage);
-        var    entries = ReadEntries(leaf, format, isLeaf: true);
-
-        // Match on the row pointer as well as the key: a non-unique index holds several entries
-        // under one key, and only the one for this row may go.
-        int at = entries.FindIndex(
-            e => e.RowPtr == rowPointer && CompareBytes(e.KeyBytes, keyBytes) == 0);
-        if (at < 0) return false;
-
-        entries.RemoveAt(at);
-        WriteEntries(leafPage, entries, format, isLeaf: true);
-
-        RefreshAncestorKeys(nodes, leafPage);
-        return true;
-    }
-
-    /// <summary>
-    /// Walks a recorded descent path from the bottom up, re-deriving each node's entry for the
-    /// child below it. Stops as soon as a key is already correct, since nothing above it can have
-    /// changed either.
-    /// </summary>
-    private void RefreshAncestorKeys(List<int> nodes, int changedChild)
-    {
-        var format = _file.Format;
-        int child  = changedChild;
-
-        for (int level = nodes.Count - 1; level >= 0; level--)
-        {
-            int    nodePage = nodes[level];
-            byte[] page     = _file.ReadPage(nodePage);
-            var    entries  = ReadEntries(page, format, isLeaf: false);
-
-            int at = entries.FindIndex(e => e.SubPage == child);
-            // The child is this node's tail, which carries no key — so there is nothing to refresh
-            // here, and nothing above can be stale either: the tail's subtree holds the node's own
-            // greatest key only if the node is itself some ancestor's tail, and so on up.
-            if (at < 0) return;
-
-            // An emptied child has no greatest key to copy up. Leaving the old one is safe: it was
-            // this child's former maximum, so every key at or below it either lived here and is
-            // gone, or lives further left — nothing that still exists gets hidden.
-            if (IsEmpty(child)) return;
-
-            var (key, rowPtr) = GreatestKeyIn(child);
-            if (CompareBytes(entries[at].KeyBytes, key) == 0 && entries[at].RowPtr == rowPtr) return;
-
-            entries[at] = BuildNodeEntry(key, rowPtr, child);
-            WriteEntries(nodePage, entries, format, isLeaf: false);
-
-            child = nodePage;
-        }
-    }
-
-    /// <summary>
-    /// Encodes an index entry's key: one value uses the single-column form. When the index is
-    /// known, each column's own direction applies — a descending column sorts inverted, and
-    /// encoding it ascending under a descending flag would leave Access seeking the wrong way.
-    /// </summary>
-    private static byte[] EncodeEntryKey(IReadOnlyList<object?> values, Index? index = null)
-    {
-        var ascending = index?.Columns.Select(c => c.IsAscending).ToList();
-
-        return values.Count == 1 && values[0] is not null
-            ? EncodeKeyBytes(values[0]!, ascending is null || ascending.Count == 0 || ascending[0])
-            : EncodeCompositeKeyBytes(values, ascending);
-    }
-
-    public void InsertIntoIndex(TableDefinition table, Index index,
-                                IReadOnlyList<object?> values, int rowPointer)
-    {
-        if (table is null) throw new ArgumentNullException(nameof(table));
-        if (index is null) throw new ArgumentNullException(nameof(index));
-        if (values is null || values.Count == 0)
-            throw new ArgumentException("An index entry needs at least one column value.", nameof(values));
-
-        int rootPage = index.RootPageNumber;
-        if (rootPage <= 0) return;   // index with no tree to maintain
-
-        int newRoot = InsertIntoTree(rootPage, EncodeEntryKey(values, index), rowPointer);
-        if (newRoot == 0) return;    // absorbed somewhere below the root
-
-        // The root moved, so the TDEF has to point at the new one — this index's own block, not
-        // blindly the first.
-        index.RootPageNumber = newRoot;
-        if (index.IsPrimaryKey) table.PrimaryKeyIndexPage = newRoot;
-        PatchTdefRoot(table, index, newRoot);
-    }
-
-    private void InsertPrimaryKeyBytes(TableDefinition table, byte[] keyBytes, int rowPointer)
     {
         if (table.PrimaryKeyIndexPage == 0)
             throw new InvalidOperationException(
                 "Table has no primary key index page. " +
                 "Specify a primary key column name when calling Database.CreateTable.");
 
-        int newRoot = InsertIntoTree(table.PrimaryKeyIndexPage, keyBytes, rowPointer);
-        if (newRoot == 0) return;   // absorbed somewhere below the root
-
-        table.PrimaryKeyIndexPage = newRoot;
-
-        // Patch the primary key's own block. A table this library created has one index and so
-        // uses block 0; a table read back from disk carries the block on its metadata, and Access
-        // does not order the blocks to match the slots.
-        var pk = table.Indexes.FirstOrDefault(ix => ix.IsPrimaryKey);
-        if (pk is null)
-        {
-            PatchTdefRootForDataBlock(table, 0, newRoot);
-            return;
-        }
-
-        pk.RootPageNumber = newRoot;
-        PatchTdefRoot(table, pk, newRoot);
+        var target = new Target(table.TdefPageNumber, table.PrimaryKeyIndexPage,
+                                table.PrimaryKeyIndexUmapPage, table.PrimaryKeyIndexUmapRow);
+        Insert(target, PrimaryKeyBytes(table, values), rowPointer);
     }
 
-    // ── Internals ────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Insert a single (keyBytes, rowPtr) into the leaf at <paramref name="leafPage"/>.
-    /// Returns null if the entry fit; otherwise the split info to propagate upward.
+    /// The primary key's columns: from the index on disk when the table was read,
+    /// or from its definition (ascending) when this library made it.
     /// </summary>
-    private LeafSplit? InsertIntoLeaf(int leafPage, byte[] keyBytes, int rowPointer)
+    internal static IReadOnlyList<IndexColumn> PrimaryKeyColumns(TableDefinition table)
     {
-        var format = _file.Format;
-        byte[] page = _file.ReadPage(leafPage);
-        var entries = ReadEntries(page, format, isLeaf: true);
+        var pk = table.Indexes.FirstOrDefault(ix => ix.IsPrimaryKey);
+        if (pk is not null && pk.Columns.Count > 0) return pk.Columns;
+        return table.EffectivePrimaryKeyColumns
+            .Select(name => new IndexColumn(
+                table.FindColumn(name) ?? throw new InvalidOperationException($"Primary key column '{name}' not found in table '{table.Name}'."), 0x01))
+            .ToList();
+    }
 
-        var newEntry = BuildLeafEntry(keyBytes, rowPointer);
-        InsertSortedLeaf(entries, newEntry);
+    private static byte[] PrimaryKeyBytes(TableDefinition table, IReadOnlyList<object?> values)
+    {
+        var columns = PrimaryKeyColumns(table);
+        foreach (var value in values)
+            if (value is null)
+                throw new NotSupportedException("A primary key value cannot be null.");
+        return IndexKeys.Encode(columns, values);
+    }
 
-        int entriesAreaSize = format.PageSize - format.OffsetIndexEntryMask - format.SizeIndexEntryMask;
-        int totalBytes = entries.Sum(e => e.RawBytes.Length);
+    // ── Any index ────────────────────────────────────────────────────────────
 
-        if (totalBytes <= entriesAreaSize && entries.Count <= 3624)
+    /// <summary>An index to change: its table's TDEF page, its root page (which never moves), and its used-pages usage map.</summary>
+    internal sealed class Target
+    {
+        public Target(int tdefPage, int rootPage, int umapPage, int umapRow)
         {
-            // Fits — rewrite the whole leaf in place.
-            WriteEntries(leafPage, entries, format, isLeaf: true);
-            return null;
+            TdefPage = tdefPage;
+            RootPage = rootPage;
+            UmapPage = umapPage;
+            UmapRow  = umapRow;
         }
 
-        // Doesn't fit — split into two leaves.
-        int mid = entries.Count / 2;
-        var left  = entries.GetRange(0, mid);
-        var right = entries.GetRange(mid, entries.Count - mid);
+        public static Target For(int tdefPage, Index index)
+            => new(tdefPage, index.RootPageNumber, index.UsedPagesUmapPage, index.UsedPagesUmapRow);
 
-        // Allocate the right sibling and stitch into the next-pointer chain.
-        int rightPage = _allocator.AllocatePage();
-        byte[] rightPg = BuildEmptyIndexPage(format, isLeaf: true);
-        int origNext = ByteUtil.GetInt(page, format.OffsetNextIndexPage);
-        ByteUtil.PutInt(rightPg, format.OffsetPrevIndexPage, leafPage);
-        ByteUtil.PutInt(rightPg, format.OffsetNextIndexPage, origNext);
-        _file.WritePage(rightPage, rightPg);
-
-        ByteUtil.PutInt(page, format.OffsetNextIndexPage, rightPage);
-        _file.WritePage(leafPage, page);
-
-        WriteEntries(leafPage,  left,  format, isLeaf: true);
-        WriteEntries(rightPage, right, format, isLeaf: true);
-
-        return new LeafSplit(
-            LeftMaxKey:     left[^1].KeyBytes,
-            LeftMaxRowPtr:  left[^1].RowPtr,
-            RightMaxKey:    right[^1].KeyBytes,
-            RightMaxRowPtr: right[^1].RowPtr,
-            NewSiblingPage: rightPage);
+        public int TdefPage { get; }
+        public int RootPage { get; }
+        public int UmapPage { get; }
+        public int UmapRow  { get; }
     }
 
     /// <summary>
-    /// Builds the node that goes above a split root.
+    /// Adds the entry (<paramref name="key"/>, <paramref name="rowPointer"/>), splitting
+    /// pages up the tree as they fill. Returns whether the tree holds another entry under <paramref name="key"/>,
+    /// as the pages read on the way down show it, with no page read to find out: the entry before the new one
+    /// and the entry after it.
     /// <para>
-    /// Access shapes a node as "an entry per child <b>except the last</b>, plus a child-tail
-    /// pointer at the final child". Listing every child as an entry and leaving the tail unset
-    /// produced a tree Access could scan but not seek through — it reported "Invalid argument"
-    /// on any lookup. Each entry also carries its child's greatest row pointer; zeroes there
-    /// are fine for our own reader but not for Access.
+    /// An entry the tree holds already is not added again: a tree holds each entry once. Access walks a row whose
+    /// entry an index holds twice twice; deleting the row it takes one of the two out, and the other, pointing at no
+    /// row, is a child for which it refuses to delete the row's parent; and DAO compacts a file whose primary key holds
+    /// one without the key (measured). Such an entry is where the new one would go, in the leaf the way down comes to,
+    /// so finding it reads no page; whether another entry is under the key then reads the next leaf when the entry is
+    /// its leaf's last, as <see cref="Remove(Target, byte[], int, out bool)"/> does.
     /// </para>
     /// </summary>
-    private int CreateRootNode(int leftPage, byte[] leftMaxKey, int leftMaxRowPtr, int rightPage)
+    internal bool Insert(Target target, byte[] key, int rowPointer)
     {
-        var format = _file.Format;
-        int newRootPage = _allocator.AllocatePage();
-        byte[] node = BuildEmptyIndexPage(format, isLeaf: false);
+        var entry = new Entry(key, rowPointer, 0);
+        var path  = new List<(IndexPage Node, int Slot)>();   // Slot -1: the node's tail
 
-        // The right half becomes the child tail, so only the left child gets an entry.
-        ByteUtil.PutInt(node, format.OffsetChildTailIndexPage, rightPage);
-        _file.WritePage(newRootPage, node);
-
-        WriteEntries(newRootPage,
-                     new List<RawEntry> { BuildNodeEntry(leftMaxKey, leftMaxRowPtr, leftPage) },
-                     format, isLeaf: false);
-        return newRootPage;
+        var page = ReadFor(target, target.RootPage);
+        while (!page.IsLeaf)
+        {
+            UseTail(page, target);
+            int slot = FirstAtLeast(page.Entries, entry);
+            path.Add((page, slot));
+            page = ReadFor(target, slot >= 0 ? page.Entries[slot].SubPage : page.Tail);
+        }
+        int at = FirstAtLeast(page.Entries, entry);
+        if (at < 0) at = page.Entries.Count;
+        if (at < page.Entries.Count && Compare(page.Entries[at], entry) == 0)
+        {
+            if (HasNeighbourUnder(key, page.Entries, at - 1, at + 1, path)) return true;
+            return at == page.Entries.Count - 1 && page.Next > 0
+                && ReadFor(target, page.Next).Entries is { Count: > 0 } next && CompareBytes(next[0].Key, key) == 0;
+        }
+        bool another = HasNeighbourUnder(key, page.Entries, at - 1, at, path);
+        page.Entries.Insert(at, entry);
+        page.Level = 0;
+        WriteUp(path, path.Count, page, target);
+        return another;
     }
 
     /// <summary>
-    /// Records a child's split in the node above it, keeping Access's shape: every child except
-    /// the last has an entry, and the last is reached through the page's child-tail pointer.
+    /// Whether the tree of <paramref name="target"/> holds no entry: its root is a leaf with none, as an index Access
+    /// made for a table with no rows has it.
     /// </summary>
-    /// <returns>
-    /// <c>null</c> when the node absorbed the extra child; otherwise the page number of the new
-    /// sibling the node itself split into, which its own parent has to record in turn.
-    /// </returns>
-    private int? InsertChildIntoNode(
-        int nodePage, int oldChildPage, byte[] oldChildNewKey, int oldChildMaxRowPtr,
-        int newChildPage, byte[] newChildKey, int newChildMaxRowPtr)
+    internal bool IsEmpty(Target target)
     {
-        var format = _file.Format;
-        byte[] page = _file.ReadPage(nodePage);
-        var entries = ReadEntries(page, format, isLeaf: false);
+        var root = Read(target.RootPage);
+        return root.IsLeaf && root.Entries.Count == 0;
+    }
 
-        int childTail = ByteUtil.GetInt(page, format.OffsetChildTailIndexPage);
+    /// <summary>
+    /// Writes the whole tree of an index whose tree holds no entry (<see cref="IsEmpty"/>) from
+    /// <paramref name="sorted"/>, its entries in key order and, under one key, in row-pointer order - as Access
+    /// builds a tree when it compacts a file, page after page, not entry after entry. Each leaf takes entries until
+    /// the next does not fit it; each node above takes, for every child but its last, a copy of the last entry
+    /// under that child, its tail leading to the last; every level is chained through prev/next, each page names
+    /// its height above the leaves and the table's TDEF, and every page but the root, which stays on its page, is
+    /// added to the index's usage map. The rules are those <see cref="Insert"/> keeps, so the tree is one Access
+    /// reads and adds to, and this writer goes on adding to.
+    /// <para>
+    /// The entries are gone through once and only a leaf's worth is held, with the last entry of each leaf written
+    /// for the nodes: the leaves are written as they fill, each when the one after it is begun.
+    /// </para>
+    /// </summary>
+    internal void Build(Target target, IEnumerable<(byte[] Key, int RowPointer)> sorted)
+    {
+        var root = ReadFor(target, target.RootPage);
+        if (!root.IsLeaf || root.Entries.Count > 0)
+            throw new InvalidOperationException($"Index page {target.RootPage} holds entries: only a tree that holds none is built whole.");
 
-        if (childTail == oldChildPage)
+        int room = _format.PageSize - EntriesStart;
+        var leaves = new List<(int Number, Entry Last)>();
+        var current = new List<Entry>();
+        int keyBytes = 0, prefix = 0;
+        List<Entry>? pending = null;      // the leaf closed last, written when the next one is numbered
+        int pendingNumber = 0, pendingPrev = 0;
+
+        void Close(List<Entry> entries)
         {
-            // The tail split. Its left half now has a bounded key range, so it becomes a
-            // regular entry (appended last — it sorts above every existing child), and the
-            // new right half takes over as the tail.
-            entries.Add(BuildNodeEntry(oldChildNewKey, oldChildMaxRowPtr, oldChildPage));
-            ByteUtil.PutInt(page, format.OffsetChildTailIndexPage, newChildPage);
-            _file.WritePage(nodePage, page);
+            int number = _allocator.AllocatePage();
+            if (pending is not null) WriteLeaf(pending, pendingNumber, pendingPrev, number, target);
+            pendingPrev   = pending is null ? 0 : pendingNumber;
+            pending       = entries;
+            pendingNumber = number;
+            leaves.Add((number, entries[^1]));
+        }
+
+        foreach (var (key, rowPointer) in sorted)
+        {
+            var e = new Entry(key, rowPointer, 0);
+            if (current.Count > 0)
+            {
+                int shared = Shared(current[0].Key, key, current.Count == 1 ? int.MaxValue : prefix);
+                int size = keyBytes + key.Length + (current.Count + 1) * LeafTrailerLen - current.Count * shared;
+                if (size > room)
+                {
+                    Close(current);
+                    current = new List<Entry>();
+                    keyBytes = 0;
+                    prefix = 0;
+                }
+                else prefix = shared;
+            }
+            current.Add(e);
+            keyBytes += key.Length;
+        }
+        if (current.Count == 0) return;
+
+        if (leaves.Count == 0)
+        {
+            // One leaf holds them all: the root.
+            var leaf = new IndexPage(root.Number, isLeaf: true, root.Raw) { Tdef = target.TdefPage };
+            leaf.Entries.AddRange(current);
+            Write(leaf);
+            return;
+        }
+        Close(current);
+        WriteLeaf(pending!, pendingNumber, pendingPrev, 0, target);
+
+        // Each level of nodes above, until one page holds a level: the root, which stays on its page.
+        var children = leaves;
+        for (int height = 1; ; height++)
+        {
+            var nodes = PackNodes(children);
+            if (nodes.Count == 1)
+            {
+                var top = new IndexPage(root.Number, isLeaf: false, root.Raw) { Tdef = target.TdefPage, Level = height, Tail = nodes[0].Tail };
+                top.Entries.AddRange(nodes[0].Entries);
+                Write(top);
+                return;
+            }
+            WriteLevel(nodes, target, isLeaf: false, height);
+            children = nodes.Select(n => (n.Number, n.Last)).ToList();
+        }
+    }
+
+    private void WriteLeaf(List<Entry> entries, int number, int prev, int next, Target target)
+    {
+        var page = new IndexPage(number, isLeaf: true, raw: null) { Tdef = target.TdefPage, Prev = prev, Next = next };
+        page.Entries.AddRange(entries);
+        Write(page);
+        Own(target, number);
+    }
+
+    /// <summary>The entries of one page of a tree being built, and the last entry under it, which its parent holds.</summary>
+    private sealed class Packed
+    {
+        public List<Entry> Entries = new();
+        public int Tail;
+        public Entry Last;
+        public int Number;
+    }
+
+    // Nodes over the pages of the level below, in order: each holds, for every child but its last, a copy of the
+    // last entry under the child with the child's page, and its tail is its last child. A node is never left with
+    // its tail alone: the node before gives it a child.
+    private List<Packed> PackNodes(List<(int Number, Entry Last)> children)
+    {
+        var nodes = new List<Packed>();
+        Packed? current = null;
+        (int Number, Entry Last) pending = default;
+        foreach (var child in children)
+        {
+            if (current is null)
+            {
+                current = new Packed();
+                pending = child;
+                continue;
+            }
+            current.Entries.Add(new Entry(pending.Last.Key, pending.Last.RowPtr, pending.Number));
+            if (!Fits(false, current.Entries) && current.Entries.Count > 1)
+            {
+                // The entry for the child before does not fit: that child is this node's tail, and a new node begins.
+                current.Entries.RemoveAt(current.Entries.Count - 1);
+                current.Tail = pending.Number;
+                current.Last = pending.Last;
+                nodes.Add(current);
+                current = new Packed();
+            }
+            pending = child;
+        }
+        current!.Tail = pending.Number;
+        current.Last  = pending.Last;
+        nodes.Add(current);
+
+        if (nodes.Count > 1 && nodes[^1].Entries.Count == 0)
+        {
+            // The last node has its tail alone: the node before gives up its own tail to it.
+            var before = nodes[^2];
+            var last   = nodes[^1];
+            var moved  = before.Entries[^1];
+            last.Entries.Add(new Entry(before.Last.Key, before.Last.RowPtr, before.Tail));
+            before.Tail = moved.SubPage;
+            before.Last = new Entry(moved.Key, moved.RowPtr, 0);
+            before.Entries.RemoveAt(before.Entries.Count - 1);
+        }
+        return nodes;
+    }
+
+    // Gives each page of a level a new page, chains them, writes them and adds them to the index's usage map.
+    private void WriteLevel(List<Packed> pages, Target target, bool isLeaf, int height)
+    {
+        foreach (var p in pages) p.Number = _allocator.AllocatePage();
+        for (int i = 0; i < pages.Count; i++)
+        {
+            var page = new IndexPage(pages[i].Number, isLeaf, raw: null)
+            {
+                Tdef  = target.TdefPage,
+                Level = height,
+                Prev  = i > 0 ? pages[i - 1].Number : 0,
+                Next  = i < pages.Count - 1 ? pages[i + 1].Number : 0,
+                Tail  = isLeaf ? 0 : pages[i].Tail,
+            };
+            page.Entries.AddRange(pages[i].Entries);
+            Write(page);
+            Own(target, page.Number);
+        }
+    }
+
+    // How many bytes a and b begin with alike, up to limit.
+    private static int Shared(byte[] a, byte[] b, int limit)
+    {
+        int n = Math.Min(Math.Min(a.Length, b.Length), limit), shared = 0;
+        while (shared < n && a[shared] == b[shared]) shared++;
+        return shared;
+    }
+
+    /// <summary>
+    /// Whether the entry at <paramref name="before"/> or at <paramref name="after"/> in a leaf's
+    /// <paramref name="entries"/> has <paramref name="key"/>. Entries are in key order, so another entry under a
+    /// key is beside it. The entry before a leaf's first is the last under the leaf before, which the nearest node
+    /// above with a child before the one gone down holds a copy of; nothing is after a leaf's last that is not
+    /// greater than the entry its parent has for it.
+    /// </summary>
+    private static bool HasNeighbourUnder(byte[] key, List<Entry> entries, int before, int after, List<(IndexPage Node, int Slot)> path)
+    {
+        if (after < entries.Count && CompareBytes(entries[after].Key, key) == 0) return true;
+        if (before >= 0) return CompareBytes(entries[before].Key, key) == 0;
+
+        for (int depth = path.Count - 1; depth >= 0; depth--)
+        {
+            var (node, slot) = path[depth];
+            if (slot > 0) return CompareBytes(node.Entries[slot - 1].Key, key) == 0;
+            if (slot < 0 && node.Entries.Count > 0) return CompareBytes(node.Entries[^1].Key, key) == 0;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Writes <paramref name="child"/>, the page at <paramref name="depth"/> on <paramref name="path"/> (whose
+    /// parent is <c>path[depth - 1]</c>): while a page does not fit, it splits and its parent gains the entry, up to
+    /// the root, which splits in place.
+    /// </summary>
+    private void WriteUp(List<(IndexPage Node, int Slot)> path, int depth, IndexPage child, Target target)
+    {
+        for (; ; depth--)
+        {
+            if (Fits(child))
+            {
+                Write(child);
+                return;
+            }
+
+            if (depth == 0)
+            {
+                SplitRoot(child, target);
+                return;
+            }
+
+            var (pieces, lasts) = Split(child, target, keepNumber: true);
+            var added = lasts.Select((last, i) => new Entry(last.Key, last.RowPtr, pieces[i].Number)).ToList();
+
+            var (parent, parentSlot) = path[depth - 1];
+            if (parentSlot >= 0)
+            {
+                // The split page's entry now names its last piece, which holds its last row;
+                // each piece before it gets an entry of its own.
+                var old = parent.Entries[parentSlot];
+                parent.Entries[parentSlot] = new Entry(old.Key, old.RowPtr, pieces[^1].Number);
+                parent.Entries.InsertRange(parentSlot, added);
+            }
+            else
+            {
+                // The split page was the tail: the pieces before its last get entries; its last is the tail.
+                parent.Entries.AddRange(added);
+                parent.Tail = pieces[^1].Number;
+            }
+            parent.Level = child.Level + 1;
+            child = parent;
+        }
+    }
+
+    /// <summary>
+    /// Takes the entry (<paramref name="key"/>, <paramref name="rowPointer"/>) out of the tree, as Access and
+    /// Jackcess do: a page left empty leaves the tree and its level's chain (a tail leaving its node, the node's
+    /// last entry's child becomes the tail), an entry copying the last entry under a page follows it when that
+    /// changes, and a root left with one child gives way to it. An entry the tree does not hold is no change.
+    /// Returns whether the tree holds another entry under <paramref name="key"/> beside the one taken out, as
+    /// <see cref="Insert"/> does, the first of the next leaf among them; false when it held no such entry.
+    /// </summary>
+    internal bool Remove(Target target, byte[] key, int rowPointer) => Remove(target, key, rowPointer, out _);
+
+    /// <summary>
+    /// <see cref="Remove(Target, byte[], int)"/>, saying in <paramref name="found"/> whether the tree held the entry,
+    /// and so whether it was taken out.
+    /// </summary>
+    internal bool Remove(Target target, byte[] key, int rowPointer, out bool found)
+    {
+        found = false;
+        var entry = new Entry(key, rowPointer, 0);
+        var path  = new List<(IndexPage Node, int Slot)>();   // Slot -1: the node's tail
+
+        var page = ReadFor(target, target.RootPage);
+        while (!page.IsLeaf)
+        {
+            UseTail(page, target);
+            int slot = FirstAtLeast(page.Entries, entry);
+            path.Add((page, slot));
+            page = ReadFor(target, slot >= 0 ? page.Entries[slot].SubPage : page.Tail);
+        }
+        int at = page.Entries.FindIndex(e => Compare(e, entry) == 0);
+        if (at < 0) return false;
+        found = true;
+        bool another = HasNeighbourUnder(key, page.Entries, at - 1, at + 1, path);
+        // Entries are in the order of their keys and then of their rows, so the leaf after this one can begin under
+        // the key of this one's last entry: when that is the one taken out, the next leaf's first entry is read too
+        // - one page more for a removal at the end of a leaf, and none for any other.
+        if (!another && at == page.Entries.Count - 1 && page.Next > 0)
+        {
+            var next = ReadFor(target, page.Next);
+            another = next.Entries.Count > 0 && CompareBytes(next.Entries[0].Key, key) == 0;
+        }
+        page.Entries.RemoveAt(at);
+        page.Level = 0;
+
+        // The last entry under the page, when the removal changed it.
+        Entry? newLast = at == page.Entries.Count && page.Entries.Count > 0 ? page.Entries[^1] : null;
+
+        // An empty page leaves the tree; its parent loses the entry for it, or its tail.
+        var child = page;
+        int depth = path.Count;
+        while (depth > 0 && child.Entries.Count == 0 && (child.IsLeaf || child.Tail <= 0))
+        {
+            Drop(child, target);
+            var (parent, slot) = path[depth - 1];
+            if (slot >= 0)
+            {
+                parent.Entries.RemoveAt(slot);
+                newLast = null;   // the parent's tail still holds what is last under it
+            }
+            else if (parent.Entries.Count > 0)
+            {
+                var last = parent.Entries[^1];
+                parent.Entries.RemoveAt(parent.Entries.Count - 1);
+                parent.Tail = last.SubPage;
+                newLast = last;
+            }
+            else
+            {
+                parent.Tail = 0;
+                newLast = null;
+            }
+            child = parent;
+            depth--;
+        }
+
+        if (depth == 0 && !child.IsLeaf && child.Entries.Count == 0)
+        {
+            CollapseRoot(child, target);
+            return another;
+        }
+        WriteUp(path, depth, child, target);
+
+        // The first ancestor naming the page in an entry copies its new last entry, which can
+        // make that ancestor's page too full: it splits as an insert's would.
+        if (newLast is { } changed)
+        {
+            for (int d = depth - 1; d >= 0; d--)
+            {
+                var (parent, slot) = path[d];
+                if (slot < 0) continue;
+                parent.Entries[slot] = new Entry(changed.Key, changed.RowPtr, parent.Entries[slot].SubPage);
+                WriteUp(path, d, parent, target);
+                break;
+            }
+        }
+        return another;
+    }
+
+    /// <summary>
+    /// Whether the tree holds the entry (<paramref name="key"/>, <paramref name="rowPointer"/>), found one way down
+    /// as <see cref="Remove(Target, byte[], int, out bool)"/> goes, the same pages read and nothing written; null
+    /// when a node on the way is in the form earlier versions of this library wrote, without a tail, which only a
+    /// change brings to the form the way down is decided by.
+    /// </summary>
+    internal bool? Holds(Target target, byte[] key, int rowPointer)
+    {
+        var entry = new Entry(key, rowPointer, 0);
+        var page = Read(target.RootPage);
+        while (!page.IsLeaf)
+        {
+            if (page.Tail <= 0) return page.Entries.Count == 0 ? false : null;
+            int slot = FirstAtLeast(page.Entries, entry);
+            page = Read(slot >= 0 ? page.Entries[slot].SubPage : page.Tail);
+        }
+        return page.Entries.Exists(e => Compare(e, entry) == 0);
+    }
+
+    /// <summary>
+    /// A root with one child takes that child's entries back, on its own page, for as
+    /// long as that leaves it with one child; a root with none is an empty leaf again.
+    /// </summary>
+    private void CollapseRoot(IndexPage root, Target target)
+    {
+        while (!root.IsLeaf && root.Entries.Count == 0)
+        {
+            if (root.Tail <= 0)
+            {
+                Write(new IndexPage(root.Number, isLeaf: true, root.Raw) { Tdef = target.TdefPage });
+                return;
+            }
+            var only = Read(root.Tail);
+            var taken = new IndexPage(root.Number, only.IsLeaf, root.Raw)
+            {
+                Tdef  = target.TdefPage,
+                Level = only.Level,
+                Tail  = only.Tail,
+            };
+            taken.Entries.AddRange(only.Entries);
+            if (!Fits(taken)) break;   // a child Access packed tighter than these pages are written
+            if (target.UmapPage > 0)
+                UsageMap.RemovePage(_file, target.UmapPage, target.UmapRow, only.Number);
+            root = taken;
+        }
+        Write(root);
+    }
+
+    // A page leaving the tree: out of its level's chain and its index's usage map.
+    private void Drop(IndexPage page, Target target)
+    {
+        if (page.Prev > 0) PatchLink(page.Prev, _format.OffsetNextIndexPage, page.Next);
+        if (page.Next > 0) PatchLink(page.Next, _format.OffsetPrevIndexPage, page.Prev);
+        if (target.UmapPage > 0)
+            UsageMap.RemovePage(_file, target.UmapPage, target.UmapRow, page.Number);
+    }
+
+    /// <summary>
+    /// The row pointers of every entry whose key is <paramref name="key"/>, in order,
+    /// in the tree rooted at <paramref name="rootPage"/>.
+    /// </summary>
+    internal IEnumerable<int> RowPointersForKey(int rootPage, byte[] key)
+    {
+        var first = new Entry(key, 0, 0);
+        var page  = Read(rootPage);
+        while (!page.IsLeaf)
+        {
+            UseTail(page, target: null);
+            int slot  = FirstAtLeast(page.Entries, first);
+            int child = slot >= 0 ? page.Entries[slot].SubPage : page.Tail;
+            if (child <= 0) yield break;
+            page = Read(child);
+        }
+
+        while (true)
+        {
+            foreach (var e in page.Entries)
+            {
+                int cmp = CompareBytes(e.Key, key);
+                if (cmp == 0) yield return e.RowPtr;
+                else if (cmp > 0) yield break;
+            }
+            if (page.Next <= 0) yield break;
+            page = Read(page.Next);
+        }
+    }
+
+    /// <summary>
+    /// Every entry whose key begins with <paramref name="prefix"/>, in order, in the tree rooted at
+    /// <paramref name="rootPage"/>: its key as the tree holds it, and its row pointer. A key that was cut and the
+    /// same key written whole - as versions of this library before the cut, and Jackcess before it, wrote one -
+    /// begin alike, so this finds an entry under either.
+    /// </summary>
+    internal IEnumerable<(byte[] Key, int RowPointer)> EntriesWithPrefix(int rootPage, byte[] prefix)
+    {
+        var first = new Entry(prefix, 0, 0);
+        var page  = Read(rootPage);
+        while (!page.IsLeaf)
+        {
+            UseTail(page, target: null);
+            int slot  = FirstAtLeast(page.Entries, first);
+            int child = slot >= 0 ? page.Entries[slot].SubPage : page.Tail;
+            if (child <= 0) yield break;
+            page = Read(child);
+        }
+
+        while (true)
+        {
+            foreach (var e in page.Entries)
+            {
+                if (e.Key.Length >= prefix.Length && e.Key.AsSpan(0, prefix.Length).SequenceEqual(prefix)) yield return (e.Key, e.RowPtr);
+                else if (CompareBytes(e.Key, prefix) > 0) yield break;
+            }
+            if (page.Next <= 0) yield break;
+            page = Read(page.Next);
+        }
+    }
+
+    // ── Leaves, for a cursor ─────────────────────────────────────────────────
+
+    /// <summary>A leaf of a tree as a cursor walks it: its entries in order, and the leaves either side of it (0 for none).</summary>
+    internal sealed class Leaf
+    {
+        internal Leaf(List<(byte[] Key, int RowPointer)> entries, int prev, int next)
+        {
+            Entries = entries;
+            Prev    = prev;
+            Next    = next;
+        }
+
+        internal List<(byte[] Key, int RowPointer)> Entries { get; }
+        internal int Prev { get; }
+        internal int Next { get; }
+    }
+
+    /// <summary>The leaf on page <paramref name="pageNumber"/>.</summary>
+    internal Leaf ReadLeaf(int pageNumber)
+    {
+        var page = Read(pageNumber);
+        if (!page.IsLeaf) throw new InvalidDataException($"Index page {pageNumber} is not a leaf.");
+        return AsLeaf(page);
+    }
+
+    private static Leaf AsLeaf(IndexPage page)
+        => new(page.Entries.Select(e => (e.Key, e.RowPtr)).ToList(), page.Prev, page.Next);
+
+    /// <summary>
+    /// The leaf, in the tree rooted at <paramref name="rootPage"/>, where the first entry at or after
+    /// (<paramref name="key"/>, <paramref name="rowPointer"/>) is - or, in a tree whose nodes an earlier version
+    /// of this library wrote without row pointers, a leaf at or before it: the caller reads on from it.
+    /// </summary>
+    internal Leaf LeafFor(int rootPage, byte[] key, int rowPointer)
+    {
+        var page = Read(rootPage);
+        while (!page.IsLeaf)
+        {
+            // A node with no tail holds no row pointers (UseTail): the key's first entry is looked for.
+            var sought = new Entry(key, page.Tail > 0 ? rowPointer : 0, 0);
+            UseTail(page, target: null);
+            int slot  = FirstAtLeast(page.Entries, sought);
+            int child = slot >= 0 ? page.Entries[slot].SubPage : page.Tail;
+            if (child <= 0) throw new InvalidDataException($"Index page {page.Number} names no page beneath it.");
+            page = Read(child);
+        }
+        return AsLeaf(page);
+    }
+
+    /// <summary>The first leaf (<paramref name="last"/> false) or the last of the tree rooted at <paramref name="rootPage"/>.</summary>
+    internal Leaf EndLeaf(int rootPage, bool last)
+    {
+        var page = Read(rootPage);
+        while (!page.IsLeaf)
+        {
+            UseTail(page, target: null);
+            int child = last
+                ? (page.Tail > 0 ? page.Tail : page.Entries.Count > 0 ? page.Entries[^1].SubPage : 0)
+                : (page.Entries.Count > 0 ? page.Entries[0].SubPage : page.Tail);
+            if (child <= 0) throw new InvalidDataException($"Index page {page.Number} names no page beneath it.");
+            page = Read(child);
+        }
+        return AsLeaf(page);
+    }
+
+    // ── Splitting ────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Splits <paramref name="page"/>, which does not fit, into pieces that each do:
+    /// it halves, and a half that still does not fit halves again, as a page holding
+    /// keys that share a long prefix and one that shares none can need. With
+    /// <paramref name="keepNumber"/> the first piece keeps the page's number and the
+    /// pieces take its place in its level's chain; otherwise they are all new pages,
+    /// chained to one another. Writes them and returns them in order with, for each
+    /// but the last, the last entry under it, which its parent holds a copy of (the
+    /// last piece's is the page's own).
+    /// </summary>
+    private (List<IndexPage> Pieces, List<Entry> Lasts) Split(IndexPage page, Target target, bool keepNumber)
+    {
+        var contents = new List<(List<Entry> Entries, int Tail)>();
+        var lasts    = new List<Entry>();
+        Halve(page.IsLeaf, page.Entries, page.Tail, contents, lasts);
+
+        var pieces = new List<IndexPage>();
+        for (int i = 0; i < contents.Count; i++)
+        {
+            var piece = i == 0 && keepNumber
+                ? new IndexPage(page.Number, page.IsLeaf, page.Raw)
+                : new IndexPage(_allocator.AllocatePage(), page.IsLeaf, raw: null);
+            piece.Tdef  = target.TdefPage;
+            piece.Level = page.Level;
+            piece.Tail  = contents[i].Tail;
+            piece.Entries.AddRange(contents[i].Entries);
+            pieces.Add(piece);
+        }
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            pieces[i].Prev = i > 0 ? pieces[i - 1].Number : keepNumber ? page.Prev : 0;
+            pieces[i].Next = i < pieces.Count - 1 ? pieces[i + 1].Number : keepNumber ? page.Next : 0;
+        }
+        if (keepNumber && page.Next > 0)
+            PatchLink(page.Next, _format.OffsetPrevIndexPage, pieces[^1].Number);
+
+        foreach (var piece in pieces)
+            Write(piece);
+        foreach (var piece in pieces.Skip(keepNumber ? 1 : 0))
+            Own(target, piece.Number);
+        return (pieces, lasts);
+    }
+
+    // Halves a page's content until each part fits, adding the parts and, between them, the
+    // last entry under each part but the last. A node's middle entry goes up between its halves:
+    // its child becomes the left half's tail.
+    private void Halve(bool isLeaf, List<Entry> entries, int tail, List<(List<Entry>, int)> parts, List<Entry> lasts)
+    {
+        if (Fits(isLeaf, entries))
+        {
+            parts.Add((entries, tail));
+            return;
+        }
+        int mid = entries.Count / 2;
+        if (isLeaf)
+        {
+            if (entries.Count < 2)
+                throw new InvalidDataException($"An index entry of {entries[0].Key.Length + LeafTrailerLen} bytes does not fit a page.");
+            Halve(true, entries.GetRange(0, mid), 0, parts, lasts);
+            lasts.Add(entries[mid - 1]);
+            Halve(true, entries.GetRange(mid, entries.Count - mid), 0, parts, lasts);
         }
         else
         {
-            // An interior child split: refresh its entry's key and slot the new sibling in
-            // straight after it, since the new keys fall between this child and the next.
-            int at = entries.FindIndex(e => e.SubPage == oldChildPage);
-            if (at < 0)
-                throw new InvalidOperationException(
-                    $"Node p{nodePage} has no entry for child p{oldChildPage}, so its split cannot be recorded.");
-
-            entries[at] = BuildNodeEntry(oldChildNewKey, oldChildMaxRowPtr, oldChildPage);
-            entries.Insert(at + 1, BuildNodeEntry(newChildKey, newChildMaxRowPtr, newChildPage));
-        }
-
-        int entriesAreaSize = format.PageSize - format.OffsetIndexEntryMask - format.SizeIndexEntryMask;
-        int totalBytes      = entries.Sum(e => e.RawBytes.Length);
-        if (totalBytes <= entriesAreaSize && entries.Count <= format.SizeIndexEntryMask * 8)
-        {
-            WriteEntries(nodePage, entries, format, isLeaf: false);
-            return null;
-        }
-
-        return SplitNode(nodePage, page, entries);
-    }
-
-    /// <summary>
-    /// Splits a full node in two, adding a level to the tree.
-    /// <para>
-    /// A node covers children <c>c0..cn</c> as an entry per child except the last plus a
-    /// child-tail pointer at <c>cn</c>, and entry <c>ei</c> carries the greatest key in
-    /// <c>ci</c>'s subtree. Splitting at entry <c>m</c> leaves <c>c0..cm</c> on this page — the
-    /// entries before <c>m</c>, with <c>cm</c> becoming its tail — and moves <c>c(m+1)..cn</c> to
-    /// a new page that inherits the old tail. Entry <c>m</c> itself belongs to neither half: it
-    /// is the separator, and its key is what the parent records for this page.
-    /// </para>
-    /// </summary>
-    /// <returns>The new sibling's page number.</returns>
-    private int SplitNode(int nodePage, byte[] page, List<RawEntry> entries)
-    {
-        var format = _file.Format;
-
-        // Two halves and a separator need three entries. Fewer means one entry alone overflows a
-        // page, which no amount of splitting fixes.
-        if (entries.Count < 3)
-            throw new NotSupportedException(
-                $"Node p{nodePage} overflows with only {entries.Count} entries, so its keys are too " +
-                "large for a page and splitting cannot help. Index such a column with fewer or " +
-                "shorter key columns.");
-
-        int mid       = entries.Count / 2;
-        var left      = entries.GetRange(0, mid);
-        var separator = entries[mid];
-        var right     = entries.GetRange(mid + 1, entries.Count - mid - 1);
-
-        // Read the tail as it stands now — the caller may just have repointed it.
-        int oldTail  = ByteUtil.GetInt(page, format.OffsetChildTailIndexPage);
-        int origNext = ByteUtil.GetInt(page, format.OffsetNextIndexPage);
-
-        int    rightPage = _allocator.AllocatePage();
-        byte[] rightPg   = BuildEmptyIndexPage(format, isLeaf: false);
-        ByteUtil.PutInt(rightPg, format.OffsetPrevIndexPage,      nodePage);
-        ByteUtil.PutInt(rightPg, format.OffsetNextIndexPage,      origNext);
-        ByteUtil.PutInt(rightPg, format.OffsetChildTailIndexPage, oldTail);
-        _file.WritePage(rightPage, rightPg);
-
-        // This page keeps the lower children; the separator's child becomes its tail.
-        ByteUtil.PutInt(page, format.OffsetNextIndexPage,      rightPage);
-        ByteUtil.PutInt(page, format.OffsetChildTailIndexPage, separator.SubPage);
-        _file.WritePage(nodePage, page);
-
-        WriteEntries(nodePage,  left,  format, isLeaf: false);
-        WriteEntries(rightPage, right, format, isLeaf: false);
-
-        return rightPage;
-    }
-
-    /// <summary>
-    /// Inserts one entry into the tree at <paramref name="rootPage"/>, splitting pages up the
-    /// path as far as it has to.
-    /// <para>
-    /// Descent records the nodes it passes so a split can be walked back up: the leaf's parent
-    /// takes the new sibling, and if that fills, it splits too and its own parent takes over,
-    /// until either some node absorbs the extra child or the root itself splits and a new root
-    /// goes above it.
-    /// </para>
-    /// </summary>
-    /// <returns>
-    /// The new root page when the root split — the caller has to record it in the TDEF — or
-    /// <c>0</c> when the root did not move.
-    /// </returns>
-    private int InsertIntoTree(int rootPage, byte[] keyBytes, int rowPointer)
-    {
-        var (nodes, leafPage) = DescendPath(rootPage, keyBytes);
-
-        var leafSplit = InsertIntoLeaf(leafPage, keyBytes, rowPointer);
-        if (leafSplit is null) return 0;
-
-        int child   = leafPage;
-        int sibling = leafSplit.Value.NewSiblingPage;
-
-        for (int level = nodes.Count - 1; level >= 0; level--)
-        {
-            // Both halves are on disk, so each one's greatest key is read back from it rather
-            // than threaded through the recursion — a node's own greatest key is not stored
-            // anywhere on it, only in its parent.
-            var (leftKey,  leftRowPtr)  = GreatestKeyIn(child);
-            var (rightKey, rightRowPtr) = GreatestKeyIn(sibling);
-
-            int? nodeSibling = InsertChildIntoNode(
-                nodes[level], child, leftKey, leftRowPtr, sibling, rightKey, rightRowPtr);
-            if (nodeSibling is null) return 0;
-
-            child   = nodes[level];
-            sibling = nodeSibling.Value;
-        }
-
-        var (rootKey, rootRowPtr) = GreatestKeyIn(child);
-        return CreateRootNode(child, rootKey, rootRowPtr, sibling);
-    }
-
-    /// <summary>Whether an index page holds no entries and no child tail.</summary>
-    private bool IsEmpty(int page)
-    {
-        var    format = _file.Format;
-        byte[] p      = _file.ReadPage(page);
-        bool   isLeaf = p[0] == JetFormat.PageTypeIndexLeaf;
-
-        if (ReadEntries(p, format, isLeaf).Count > 0) return false;
-        if (isLeaf) return true;
-
-        int tail = ByteUtil.GetInt(p, format.OffsetChildTailIndexPage);
-        return tail <= 0 || tail == NoPage;
-    }
-
-    /// <summary>
-    /// The greatest key in the subtree at <paramref name="page"/>, found by following the
-    /// rightmost child down to a leaf and taking its last entry.
-    /// </summary>
-    private (byte[] Key, int RowPtr) GreatestKeyIn(int page)
-    {
-        var format = _file.Format;
-        int cur    = page;
-
-        for (int depth = 0; depth < MaxTreeDepth; depth++)
-        {
-            byte[] p = _file.ReadPage(cur);
-            if (p[0] == JetFormat.PageTypeIndexLeaf)
-            {
-                var leafEntries = ReadEntries(p, format, isLeaf: true);
-                if (leafEntries.Count == 0)
-                    throw new InvalidOperationException(
-                        $"Leaf p{cur} holds no entries, so it has no greatest key.");
-                return (leafEntries[^1].KeyBytes, leafEntries[^1].RowPtr);
-            }
-
-            int tail = ByteUtil.GetInt(p, format.OffsetChildTailIndexPage);
-            if (tail > 0 && tail != NoPage) { cur = tail; continue; }
-
-            var nodeEntries = ReadEntries(p, format, isLeaf: false);
-            if (nodeEntries.Count == 0)
-                throw new InvalidOperationException($"Node p{cur} has neither entries nor a child tail.");
-            cur = nodeEntries[^1].SubPage;
-        }
-
-        throw new InvalidOperationException(
-            $"Index tree below p{page} is deeper than {MaxTreeDepth} levels, or its pages form a cycle.");
-    }
-
-    /// <summary>
-    /// Descends to the leaf covering <paramref name="searchKey"/>, returning the nodes passed
-    /// through (root first) so an insert can propagate a split back up them.
-    /// </summary>
-    private (List<int> Nodes, int Leaf) DescendPath(int rootPage, byte[] searchKey)
-    {
-        var format = _file.Format;
-        var nodes  = new List<int>();
-        int cur    = rootPage;
-
-        for (int depth = 0; depth < MaxTreeDepth; depth++)
-        {
-            byte[] page = _file.ReadPage(cur);
-            if (page[0] != JetFormat.PageTypeIndexNode) return (nodes, cur);
-
-            nodes.Add(cur);
-            var entries = ReadEntries(page, format, isLeaf: false);
-
-            int target = -1;
-            foreach (var e in entries)
-                if (CompareBytes(e.KeyBytes, searchKey) >= 0) { target = e.SubPage; break; }
-
-            if (target < 0)
-            {
-                int tail = ByteUtil.GetInt(page, format.OffsetChildTailIndexPage);
-                target = tail > 0 && tail != NoPage
-                    ? tail
-                    : entries[^1].SubPage;   // older trees we wrote have no tail pointer
-            }
-            cur = target;
-        }
-
-        throw new InvalidOperationException(
-            $"Index tree at p{rootPage} is deeper than {MaxTreeDepth} levels, or its pages form a cycle.");
-    }
-
-    /// <summary>
-    /// Descends from <paramref name="startPage"/> (root) to the leaf whose key range covers
-    /// <paramref name="searchKey"/>: the first entry with <c>entry.key &gt;= searchKey</c> wins.
-    /// <para>
-    /// When no entry qualifies the key belongs to the node's last child, which Access keeps in
-    /// the page's child-tail pointer rather than as an entry — so that is where descent has to
-    /// go. Falling back to the last <em>entry</em> instead skips a whole leaf.
-    /// </para>
-    /// </summary>
-    private int DescendToLeaf(int startPage, byte[] searchKey)
-    {
-        var format = _file.Format;
-        int cur = startPage;
-        while (true)
-        {
-            byte[] page = _file.ReadPage(cur);
-            if (page[0] == JetFormat.PageTypeIndexLeaf) return cur;
-            if (page[0] != JetFormat.PageTypeIndexNode) return cur;
-
-            var entries = ReadEntries(page, format, isLeaf: false);
-            int target = -1;
-            foreach (var e in entries)
-            {
-                if (CompareBytes(e.KeyBytes, searchKey) >= 0)
-                {
-                    target = e.SubPage;
-                    break;
-                }
-            }
-            if (target < 0)
-            {
-                int childTail = ByteUtil.GetInt(page, format.OffsetChildTailIndexPage);
-                target = childTail > 0 && childTail != NoPage
-                    ? childTail
-                    : entries[^1].SubPage;   // older trees we wrote have no tail pointer
-            }
-            cur = target;
+            if (entries.Count < 3)
+                throw new InvalidDataException($"An index node of {entries.Count} entries does not fit a page.");
+            var middle = entries[mid];
+            Halve(false, entries.GetRange(0, mid), middle.SubPage, parts, lasts);
+            lasts.Add(middle);
+            Halve(false, entries.GetRange(mid + 1, entries.Count - mid - 1), tail, parts, lasts);
         }
     }
 
     /// <summary>
-    /// Reads all entries from a leaf or node page, decoded into <see cref="RawEntry"/>
-    /// records holding <b>full</b> keys, in on-disk order (which our writer keeps sorted
-    /// ascending).
-    /// <para>
-    /// Access compresses a page by storing the leading bytes its entries share only once:
-    /// the first entry is written whole and the page records how many of its leading bytes
-    /// the rest omit. This expands that, because <see cref="WriteEntries"/> rewrites the
-    /// area with full entries and a zeroed prefix count. Treating the stored bytes as whole
-    /// keys instead — which this did — silently rewrote every one of Access's entries as a
-    /// truncated key, so a value Access had indexed became unfindable, by Access and by this
-    /// library alike. A numeric index usually has no shared prefix, which is why only text
-    /// indexes showed it.
-    /// </para>
+    /// Splits the root without moving it, as Jackcess does: its content goes to new
+    /// pages beneath it, as many as fit it, chained as their level, and it becomes the
+    /// node above them - splitting again, the same way, if that node does not fit.
     /// </summary>
-    private static List<RawEntry> ReadEntries(byte[] page, JetFormat format, bool isLeaf)
+    private void SplitRoot(IndexPage root, Target target)
     {
-        var result = new List<RawEntry>();
-        int trailerLen   = isLeaf ? LeafTrailerLen : NodeTrailerLen;
-        int entryMaskPos = format.OffsetIndexEntryMask;
-        int maskLen      = format.SizeIndexEntryMask;
-        int entriesPos   = entryMaskPos + maskLen;
-
-        int     prefixLen    = ByteUtil.GetUShort(page, format.OffsetIndexCompressedByteCount);
-        byte[]? sharedPrefix = null;
-
-        int lastStart = 0;
-        for (int i = 0; i < maskLen; i++)
+        var (pieces, lasts) = Split(root, target, keepNumber: false);
+        var node = new IndexPage(root.Number, isLeaf: false, root.Raw)
         {
-            byte b = page[entryMaskPos + i];
+            Tdef  = target.TdefPage,
+            Level = root.Level + 1,
+            Tail  = pieces[^1].Number,
+        };
+        node.Entries.AddRange(lasts.Select((last, i) => new Entry(last.Key, last.RowPtr, pieces[i].Number)));
+        if (Fits(node)) Write(node);
+        else SplitRoot(node, target);
+    }
+
+    /// <summary>
+    /// A node written by an earlier version of this library has an entry for every
+    /// child, each with row pointer 0, and no tail: its last child becomes the tail.
+    /// When the tree is being changed (a <paramref name="target"/>), each entry also
+    /// takes the row of the last entry under its child, so entries compare as Access's
+    /// do; its children are written back naming the TDEF, with 0 for no page; and the
+    /// node is written back with its level. A search for a key's first entry (row 0)
+    /// goes to the same child either way, so a search reads no more.
+    /// </summary>
+    private void UseTail(IndexPage node, Target? target)
+    {
+        if (node.Tail > 0 || node.Entries.Count == 0) return;
+        node.Tail = node.Entries[^1].SubPage;
+        node.Entries.RemoveAt(node.Entries.Count - 1);
+        if (target is null) return;
+        for (int i = 0; i < node.Entries.Count; i++)
+        {
+            if (LastEntryUnder(node.Entries[i].SubPage) is { } last)
+                node.Entries[i] = new Entry(last.Key, last.RowPtr, node.Entries[i].SubPage);
+        }
+        foreach (int child in node.Entries.Select(e => e.SubPage).Append(node.Tail))
+            Write(ReadFor(target, child));
+        node.Level = HeightOf(node);
+        Write(node);
+    }
+
+    // The last entry in the subtree under a page: down its tails (or last entries) to a leaf.
+    private Entry? LastEntryUnder(int pageNumber)
+    {
+        var page = Read(pageNumber);
+        while (!page.IsLeaf)
+        {
+            int next = page.Tail > 0 ? page.Tail : page.Entries.Count > 0 ? page.Entries[^1].SubPage : 0;
+            if (next <= 0) return null;
+            page = Read(next);
+        }
+        return page.Entries.Count > 0 ? page.Entries[^1] : null;
+    }
+
+    // A page's height above the leaves, found by walking down its last children.
+    private int HeightOf(IndexPage page)
+    {
+        int height = 0;
+        while (!page.IsLeaf)
+        {
+            int next = page.Tail > 0 ? page.Tail : page.Entries.Count > 0 ? page.Entries[^1].SubPage : 0;
+            if (next <= 0) break;
+            page = Read(next);
+            height++;
+        }
+        return height;
+    }
+
+    private void Own(Target target, int pageNumber)
+    {
+        if (target.UmapPage > 0)
+            UsageMap.AddPage(_file, _allocator, target.UmapPage, target.UmapRow, pageNumber);
+    }
+
+    private void PatchLink(int pageNumber, int offset, int value)
+    {
+        byte[] raw = ReadRaw(pageNumber);
+        ByteUtil.PutInt(raw, offset, value);
+        WriteRaw(pageNumber, raw);
+    }
+
+    // ── Pages ────────────────────────────────────────────────────────────────
+
+    private sealed class IndexPage
+    {
+        public IndexPage(int number, bool isLeaf, byte[]? raw)
+        {
+            Number = number;
+            IsLeaf = isLeaf;
+            Raw    = raw;
+        }
+
+        public int         Number  { get; }
+        public bool        IsLeaf  { get; }
+        public byte[]?     Raw     { get; }   // as read; null for a new page
+        public int         Tdef    { get; set; }
+        public int         Level   { get; set; }
+        public int         Prev    { get; set; }
+        public int         Next    { get; set; }
+        public int         Tail    { get; set; }
+        public List<Entry> Entries { get; } = new();
+    }
+
+    private readonly record struct Entry(byte[] Key, int RowPtr, int SubPage);
+
+    private int EntriesStart => _format.OffsetIndexEntryMask + _format.SizeIndexEntryMask;
+
+    /// <summary>
+    /// The longest key an entry can have and its tree still be written: a node must hold three entries - one
+    /// each side of the entry that goes up when it splits - written in full, each with its row and child page.
+    /// A longer key is refused before its row is written, not found out when a page will not split.
+    /// </summary>
+    internal static int MaxKeyLength(JetFormat format)
+        => (format.PageSize - format.OffsetIndexEntryMask - format.SizeIndexEntryMask) / 3 - NodeTrailerLen;
+
+    private IndexPage Read(int number)
+    {
+        byte[] raw = ReadRaw(number);
+        if (raw[0] != JetFormat.PageTypeIndexLeaf && raw[0] != JetFormat.PageTypeIndexNode)
+            throw new InvalidDataException($"Page {number} is not an index page (type 0x{raw[0]:X2}).");
+
+        bool isLeaf = raw[0] == JetFormat.PageTypeIndexLeaf;
+        var page = new IndexPage(number, isLeaf, raw)
+        {
+            Tdef  = ByteUtil.GetInt(raw, OffsetTdefPage),
+            Level = raw[_format.OffsetIndexLevel],
+            Prev  = Link(ByteUtil.GetInt(raw, _format.OffsetPrevIndexPage)),
+            Next  = Link(ByteUtil.GetInt(raw, _format.OffsetNextIndexPage)),
+            Tail  = isLeaf ? 0 : Link(ByteUtil.GetInt(raw, _format.OffsetChildTailIndexPage)),
+        };
+
+        // Entries end where the mask has a bit set; the first is stored in full and
+        // the rest without the prefix they share with it.
+        int prefixLen  = IndexReader.ReadPrefixLength(raw, _format);
+        int trailerLen = isLeaf ? LeafTrailerLen : NodeTrailerLen;
+        byte[]? prefix = null;
+        int start = 0;
+        for (int i = 0; i < _format.SizeIndexEntryMask; i++)
+        {
+            byte b = raw[_format.OffsetIndexEntryMask + i];
             if (b == 0) continue;
-            for (int j = 0; j < 8; j++)
+            for (int bit = 0; bit < 8; bit++)
             {
-                if ((b & (1 << j)) == 0) continue;
-                int endOffset = i * 8 + j;
-                int entryLen  = endOffset - lastStart;
-                int entryAbs  = entriesPos + lastStart;
-                if (entryLen >= trailerLen)
+                if ((b & (1 << bit)) == 0) continue;
+                int end    = i * 8 + bit;
+                int stored = end - start;
+                byte[] full;
+                if (page.Entries.Count == 0 || prefix is null)
                 {
-                    int storedKeyLen = entryLen - trailerLen;
-
-                    // The first entry is stored whole and defines the shared prefix; the rest
-                    // omit it and have to have it put back.
-                    byte[] key;
-                    if (result.Count == 0)
-                    {
-                        key = new byte[storedKeyLen];
-                        Array.Copy(page, entryAbs, key, 0, storedKeyLen);
-                        if (prefixLen > 0 && storedKeyLen >= prefixLen)
-                        {
-                            sharedPrefix = new byte[prefixLen];
-                            Array.Copy(page, entryAbs, sharedPrefix, 0, prefixLen);
-                        }
-                    }
-                    else if (sharedPrefix is not null)
-                    {
-                        key = new byte[sharedPrefix.Length + storedKeyLen];
-                        Array.Copy(sharedPrefix, 0, key, 0, sharedPrefix.Length);
-                        Array.Copy(page, entryAbs, key, sharedPrefix.Length, storedKeyLen);
-                    }
-                    else
-                    {
-                        key = new byte[storedKeyLen];
-                        Array.Copy(page, entryAbs, key, 0, storedKeyLen);
-                    }
-
-                    int pgBE = (page[entryAbs + storedKeyLen]     << 16)
-                             | (page[entryAbs + storedKeyLen + 1] <<  8)
-                             |  page[entryAbs + storedKeyLen + 2];
-                    int row  = page[entryAbs + storedKeyLen + 3];
-                    int subPage = 0;
-                    if (!isLeaf)
-                    {
-                        subPage = (page[entryAbs + storedKeyLen + 4] << 24)
-                                | (page[entryAbs + storedKeyLen + 5] << 16)
-                                | (page[entryAbs + storedKeyLen + 6] <<  8)
-                                |  page[entryAbs + storedKeyLen + 7];
-                    }
-
-                    // Rebuild the on-disk form from the *full* key so WriteEntries emits it
-                    // whole, matching the zeroed prefix count it writes.
-                    var raw = new byte[key.Length + trailerLen];
-                    Array.Copy(key, 0, raw, 0, key.Length);
-                    Array.Copy(page, entryAbs + storedKeyLen, raw, key.Length, trailerLen);
-
-                    result.Add(new RawEntry(key, raw, (pgBE << 16) | row, subPage));
+                    full = new byte[stored];
+                    Array.Copy(raw, EntriesStart + start, full, 0, stored);
+                    if (page.Entries.Count == 0 && prefixLen > 0)
+                        prefix = full.Take(prefixLen).ToArray();
                 }
-                lastStart = endOffset;
+                else
+                {
+                    full = new byte[prefix.Length + stored];
+                    Array.Copy(prefix, full, prefix.Length);
+                    Array.Copy(raw, EntriesStart + start, full, prefix.Length, stored);
+                }
+                start = end;
+
+                if (full.Length < trailerLen)
+                    throw new InvalidDataException($"Index page {number} has an entry of {full.Length} bytes.");
+                int keyLen = full.Length - trailerLen;
+                int rowPage = (full[keyLen] << 16) | (full[keyLen + 1] << 8) | full[keyLen + 2];
+                int rowPtr  = RowPointer.Pack(rowPage, full[keyLen + 3]);
+                int subPage = isLeaf ? 0
+                    : (full[keyLen + 4] << 24) | (full[keyLen + 5] << 16) | (full[keyLen + 6] << 8) | full[keyLen + 7];
+                page.Entries.Add(new Entry(full.Take(keyLen).ToArray(), rowPtr, subPage));
             }
         }
-        return result;
+        return page;
     }
 
-    private void WriteEntries(int pageNumber, List<RawEntry> entries, JetFormat format, bool isLeaf)
+    private static int Link(int value) => value == OldNoPage ? 0 : value;
+
+    // A page of the index being changed: it names the index's table, as Access's pages do.
+    private IndexPage ReadFor(Target target, int number)
     {
-        byte[] page = _file.ReadPage(pageNumber);
-
-        // Clear entry mask + entries area.
-        int entryMaskPos = format.OffsetIndexEntryMask;
-        int maskLen      = format.SizeIndexEntryMask;
-        int entriesPos   = entryMaskPos + maskLen;
-        for (int i = 0; i < maskLen; i++) page[entryMaskPos + i] = 0;
-        int areaSize = format.PageSize - entriesPos;
-        for (int i = 0; i < areaSize; i++) page[entriesPos + i] = 0;
-
-        int cursor = 0;
-        foreach (var e in entries)
-        {
-            Array.Copy(e.RawBytes, 0, page, entriesPos + cursor, e.RawBytes.Length);
-            cursor += e.RawBytes.Length;
-            int endPos = cursor;
-            page[entryMaskPos + endPos / 8] |= (byte)(1 << (endPos % 8));
-        }
-        ByteUtil.PutShort(page, 2, (short)(areaSize - cursor));
-
-        // Every entry above was written in full, so the page has no shared prefix. That
-        // field must be cleared, not left as we found it: an index page Access wrote may
-        // declare a prefix (its entries omit those leading bytes), and re-writing the area
-        // with full entries while the count still says N makes every reader — Access
-        // included — strip N bytes that are really key data. The rowIds it then extracts
-        // are garbage, which surfaces as "Not a valid bookmark".
-        ByteUtil.PutShort(page, format.OffsetIndexCompressedByteCount, 0);
-
-        // Re-establish page-type bytes (BuildEmptyIndexPage sets them, but we read
-        // existing pages on the write path).
-        page[0] = isLeaf ? JetFormat.PageTypeIndexLeaf : JetFormat.PageTypeIndexNode;
-        page[1] = 0x01;
-        _file.WritePage(pageNumber, page);
+        var page = Read(number);
+        page.Tdef = target.TdefPage;
+        return page;
     }
 
     /// <summary>
-    /// Inserts <paramref name="entry"/> into <paramref name="entries"/> at the
-    /// position that keeps the list sorted ascending by key bytes.
+    /// The bytes every key of a page begins with: those its first and last keys
+    /// share, the keys being in order. Stored once, in the first entry.
     /// </summary>
-    private static void InsertSortedLeaf(List<RawEntry> entries, RawEntry entry)
+    private static int SharedPrefix(List<Entry> entries)
+    {
+        if (entries.Count < 2) return 0;
+        byte[] first = entries[0].Key, last = entries[^1].Key;
+        int n = Math.Min(first.Length, last.Length), shared = 0;
+        while (shared < n && first[shared] == last[shared]) shared++;
+        return shared;
+    }
+
+    private static int Size(bool isLeaf, List<Entry> entries) => entries.Sum(e => e.Key.Length)
+        + entries.Count * (isLeaf ? LeafTrailerLen : NodeTrailerLen)
+        - Math.Max(0, entries.Count - 1) * SharedPrefix(entries);
+
+    private bool Fits(bool isLeaf, List<Entry> entries) => Size(isLeaf, entries) <= _format.PageSize - EntriesStart;
+
+    private bool Fits(IndexPage page) => Fits(page.IsLeaf, page.Entries);
+
+    private void Write(IndexPage p)
+    {
+        byte[] page = p.Raw ?? new byte[_format.PageSize];
+        page[0] = p.IsLeaf ? JetFormat.PageTypeIndexLeaf : JetFormat.PageTypeIndexNode;
+        page[1] = 0x01;
+        ByteUtil.PutInt  (page, OffsetTdefPage,                    p.Tdef);
+        ByteUtil.PutInt  (page, _format.OffsetPrevIndexPage,       p.Prev);
+        ByteUtil.PutInt  (page, _format.OffsetNextIndexPage,       p.Next);
+        ByteUtil.PutInt  (page, _format.OffsetChildTailIndexPage,  p.IsLeaf ? 0 : p.Tail);
+        int shared = SharedPrefix(p.Entries);
+        // Two bytes in every format this library writes; the level is the byte after them.
+        ByteUtil.PutShort(page, _format.OffsetIndexCompressedByteCount, (short)shared);
+        page[_format.OffsetIndexLevel] = (byte)p.Level;
+        if (!Fits(p))
+            throw new InvalidOperationException(
+                $"Index page {p.Number} holds {Size(p.IsLeaf, p.Entries)} bytes of entries; it has room for {_format.PageSize - EntriesStart}.");
+
+        Array.Clear(page, _format.OffsetIndexEntryMask, _format.PageSize - _format.OffsetIndexEntryMask);
+        int end = 0;
+        for (int i = 0; i < p.Entries.Count; i++)
+        {
+            var e = p.Entries[i];
+            int skip = i == 0 ? 0 : shared;   // the first entry holds the prefix the rest leave out
+            int at = EntriesStart + end;
+            Array.Copy(e.Key, skip, page, at, e.Key.Length - skip);
+            at += e.Key.Length - skip;
+            int rowPage = RowPointer.Page(e.RowPtr);
+            page[at++] = (byte)(rowPage >> 16);
+            page[at++] = (byte)(rowPage >> 8);
+            page[at++] = (byte) rowPage;
+            page[at++] = (byte)RowPointer.Row(e.RowPtr);
+            if (!p.IsLeaf)
+            {
+                page[at++] = (byte)(e.SubPage >> 24);
+                page[at++] = (byte)(e.SubPage >> 16);
+                page[at++] = (byte)(e.SubPage >> 8);
+                page[at++] = (byte) e.SubPage;
+            }
+            end = at - EntriesStart;
+            page[_format.OffsetIndexEntryMask + end / 8] |= (byte)(1 << (end % 8));
+        }
+        ByteUtil.PutShort(page, 2, (short)(_format.PageSize - EntriesStart - end));
+        WriteRaw(p.Number, page);
+    }
+
+    // ── Ordering ─────────────────────────────────────────────────────────────
+
+    // By key, then by row pointer (its page, then its row).
+    private static int Compare(Entry a, Entry b)
+    {
+        int cmp = CompareBytes(a.Key, b.Key);
+        return cmp != 0 ? cmp : ((uint)a.RowPtr).CompareTo((uint)b.RowPtr);
+    }
+
+    // The first entry at or after x; -1 when x is after them all.
+    private static int FirstAtLeast(List<Entry> entries, Entry x)
     {
         int lo = 0, hi = entries.Count;
         while (lo < hi)
         {
             int mid = (lo + hi) >>> 1;
-            if (CompareBytes(entries[mid].KeyBytes, entry.KeyBytes) <= 0) lo = mid + 1;
+            if (Compare(entries[mid], x) < 0) lo = mid + 1;
             else hi = mid;
         }
-        entries.Insert(lo, entry);
+        return lo < entries.Count ? lo : -1;
     }
-
-    // ── Entry builders ────────────────────────────────────────────────────────
-
-    private static RawEntry BuildLeafEntry(byte[] keyBytes, int rowPointer)
-    {
-        int pageNum = (rowPointer >> 16) & 0xFFFFFF;
-        int rowNum  = rowPointer & 0xFF;
-        var raw = new byte[keyBytes.Length + LeafTrailerLen];
-        Array.Copy(keyBytes, raw, keyBytes.Length);
-        raw[keyBytes.Length    ] = (byte)((pageNum >> 16) & 0xFF);
-        raw[keyBytes.Length + 1] = (byte)((pageNum >>  8) & 0xFF);
-        raw[keyBytes.Length + 2] = (byte) (pageNum        & 0xFF);
-        raw[keyBytes.Length + 3] = (byte)  rowNum;
-        return new RawEntry(keyBytes, raw, rowPointer, 0);
-    }
-
-    /// <summary>
-    /// Builds a node entry: key, the child's greatest row pointer, then the child page.
-    /// Access stores that row pointer and will not seek through a tree whose node entries
-    /// carry zeroes there, even though our own reader ignores it.
-    /// </summary>
-    private static RawEntry BuildNodeEntry(byte[] keyBytes, int maxRowPointer, int subPage)
-    {
-        var raw = new byte[keyBytes.Length + NodeTrailerLen];
-        Array.Copy(keyBytes, raw, keyBytes.Length);
-
-        int rowPage = (maxRowPointer >> 16) & 0xFFFFFF;
-        int rowNum  =  maxRowPointer & 0xFFFF;
-        raw[keyBytes.Length    ] = (byte)((rowPage >> 16) & 0xFF);
-        raw[keyBytes.Length + 1] = (byte)((rowPage >>  8) & 0xFF);
-        raw[keyBytes.Length + 2] = (byte) (rowPage        & 0xFF);
-        raw[keyBytes.Length + 3] = (byte)  rowNum;
-
-        raw[keyBytes.Length + 4] = (byte)((subPage >> 24) & 0xFF);
-        raw[keyBytes.Length + 5] = (byte)((subPage >> 16) & 0xFF);
-        raw[keyBytes.Length + 6] = (byte)((subPage >>  8) & 0xFF);
-        raw[keyBytes.Length + 7] = (byte) (subPage        & 0xFF);
-        return new RawEntry(keyBytes, raw, 0, subPage);
-    }
-
-    // ── TDEF root-page patch ──────────────────────────────────────────────────
-
-    /// <summary>
-    /// After a root-page change (a leaf promoted to a node), update the TDEF's index column
-    /// block so the new root persists. Layout per Jackcess: header
-    /// + numIndexes×SizeIndexDefinition + numCols×SizeColumnHeader + column-names → the
-    /// index column blocks, each SizeIndexColumnBlock bytes; within a block the root-page
-    /// field sits at <c>SkipBeforeIndex + 30 + 4</c> (4 magic + 10×3 column entries
-    /// + 4 usage-map ref).
-    /// </summary>
-    /// <param name="index">
-    /// The index whose root moved. Its <see cref="Index.IndexDataNumber"/> selects the block —
-    /// not its position in the table's index list, which Access orders independently: in
-    /// <c>common1V2000.mdb</c> the primary key is the second slot but owns the first block, so
-    /// addressing blocks by slot repointed the primary key at the secondary index's tree.
-    /// </param>
-    private void PatchTdefRoot(TableDefinition table, Index index, int newRoot)
-        => PatchTdefRootForDataBlock(table, index.IndexDataNumber, newRoot);
-
-    /// <summary>
-    /// The same patch addressed by index-data block, for a table created in this session: it has
-    /// no <see cref="Index"/> metadata yet, only the single block it just wrote.
-    /// </summary>
-    private void PatchTdefRootForDataBlock(TableDefinition table, int dataBlock, int newRoot)
-    {
-        var format = _file.Format;
-        byte[] page = _file.ReadPage(table.TdefPageNumber);
-
-        int numIndexes = ByteUtil.GetInt(page, format.TdefOffsetNumIndexes);
-        if (numIndexes < 1 || dataBlock < 0 || dataBlock >= numIndexes) return;
-        int numCols    = ByteUtil.GetShort(page, format.TdefOffsetNumCols);
-        int colHdrSize = format.SizeColumnHeader;
-
-        int colDefStart  = format.SizeTdefHeader + numIndexes * format.SizeIndexDefinition;
-        int colNamesPos  = colDefStart + numCols * colHdrSize;
-
-        // Walk past column names to land on the first index column block.
-        int pos = colNamesPos;
-        for (int i = 0; i < numCols && pos + format.SizeNameLength <= page.Length; i++)
-        {
-            int nameLen = format.SizeNameLength == 2
-                ? ByteUtil.GetShort(page, pos)
-                : page[pos];
-            pos += format.SizeNameLength + nameLen;
-        }
-
-        int blockStart      = pos + dataBlock * format.SizeIndexColumnBlock;
-        int rootFieldOffset = blockStart + format.SkipBeforeIndex + 30 + 4;
-        if (rootFieldOffset + 4 > page.Length) return;
-
-        ByteUtil.PutInt(page, rootFieldOffset, newRoot);
-        _file.WritePage(table.TdefPageNumber, page);
-    }
-
-    // ── Helpers shared with IndexReader ──────────────────────────────────────
 
     private static int CompareBytes(byte[] a, byte[] b)
     {
@@ -973,146 +1131,4 @@ public sealed class IndexWriter
         }
         return a.Length - b.Length;
     }
-
-    // ── Key encoding ──────────────────────────────────────────────────────────
-
-    private static byte[] EncodeKeyBytes(object value, bool ascending = true)
-    {
-        // Single column: start flag for the column's direction + per-type value bytes.
-        byte[] valueBytes = EncodeColumnValueBytes(value, ascending);
-        var buf = new byte[1 + valueBytes.Length];
-        buf[0] = ascending ? AscStartFlag : DescStartFlag;
-        Buffer.BlockCopy(valueBytes, 0, buf, 1, valueBytes.Length);
-        return buf;
-    }
-
-    /// <summary>
-    /// Multi-column key encoder: every column is framed with its own start-flag byte —
-    /// <c>[flag][col0][flag][col1]…</c> — and a null column collapses to a lone null-flag
-    /// byte, matching <c>IndexReader.EncodeColumnKey</c> and therefore Access.
-    /// <para>
-    /// This used to emit one flag for the whole key and concatenate the column values after
-    /// it. That is self-consistent — the writer's own lookups encode search keys the same
-    /// way, so composite primary keys round-tripped and the tests passed — but it is not
-    /// Jet's format. Entries written that way are invisible to Access *and* to
-    /// <c>IndexReader</c>, which is why a row appended to MSysObjects never showed up as a
-    /// table: Access enumerates objects through the ParentIdName index.
-    /// </para>
-    /// </summary>
-    internal static byte[] EncodeCompositeKeyBytes(IReadOnlyList<object?> values,
-                                                   IReadOnlyList<bool>? ascending = null)
-    {
-        if (values is null || values.Count == 0)
-            throw new ArgumentException("Composite key needs at least one value.", nameof(values));
-
-        var parts = new byte[values.Count][];
-        int total = 0;
-        for (int i = 0; i < values.Count; i++)
-        {
-            bool asc = ascending is null || i >= ascending.Count || ascending[i];
-
-            if (values[i] is null)
-            {
-                parts[i] = new[] { asc ? AscNullFlag : DescNullFlag };
-            }
-            else
-            {
-                byte[] valueBytes = EncodeColumnValueBytes(values[i]!, asc);
-                parts[i]    = new byte[1 + valueBytes.Length];
-                parts[i][0] = asc ? AscStartFlag : DescStartFlag;
-                Buffer.BlockCopy(valueBytes, 0, parts[i], 1, valueBytes.Length);
-            }
-            total += parts[i].Length;
-        }
-
-        var buf = new byte[total];
-        int pos = 0;
-        for (int i = 0; i < parts.Length; i++)
-        {
-            Buffer.BlockCopy(parts[i], 0, buf, pos, parts[i].Length);
-            pos += parts[i].Length;
-        }
-        return buf;
-    }
-
-    /// <summary>
-    /// Per-type value-bytes encoder (without the leading ascending flag).
-    /// Used by both <see cref="EncodeKeyBytes"/> and <see cref="EncodeCompositeKeyBytes"/>.
-    /// </summary>
-    /// <summary>
-    /// A column's key bytes. A descending column sorts by the one's complement of its ascending
-    /// form, which is how the same byte-wise comparison walks it backwards; text carries the
-    /// direction into the collation itself, so it is not complemented again afterwards.
-    /// </summary>
-    private static byte[] EncodeColumnValueBytes(object value, bool ascending = true)
-    {
-        if (value is string s) return GeneralLegacyIndexCodes.EncodeText(s, isAscending: ascending);
-
-        byte[] raw = EncodeAscendingValueBytes(value);
-        if (!ascending)
-            for (int i = 0; i < raw.Length; i++) raw[i] = (byte)~raw[i];
-        return raw;
-    }
-
-    private static byte[] EncodeAscendingValueBytes(object value) =>
-        value switch
-        {
-            byte   v => new[] { v },
-            short  v => EncodeAscInt16Bytes(v),
-            int    v => EncodeAscInt32Bytes(v),
-            long   v => EncodeAscInt64Bytes(v),
-            Guid   g => g.ToByteArray(),
-            _ => throw new NotSupportedException(
-                    $"Primary key encoding for type '{value.GetType().Name}' is not yet supported.")
-        };
-
-    private static byte[] EncodeAscInt16Bytes(short value)
-    {
-        ushort v = (ushort)((ushort)value ^ 0x8000u);
-        return new[] { (byte)(v >> 8), (byte)v };
-    }
-
-    private static byte[] EncodeAscInt32Bytes(int value)
-    {
-        uint v = (uint)value ^ 0x80000000u;
-        return new[] { (byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v };
-    }
-
-    private static byte[] EncodeAscInt64Bytes(long value)
-    {
-        ulong v = (ulong)value ^ 0x8000000000000000ul;
-        return new[]
-        {
-            (byte)(v >> 56), (byte)(v >> 48), (byte)(v >> 40), (byte)(v >> 32),
-            (byte)(v >> 24), (byte)(v >> 16), (byte)(v >>  8), (byte)v
-        };
-    }
-
-    // ── Page builders ────────────────────────────────────────────────────────
-
-    private static byte[] BuildEmptyIndexPage(JetFormat format, bool isLeaf)
-    {
-        var page = new byte[format.PageSize];
-        page[0] = isLeaf ? JetFormat.PageTypeIndexLeaf : JetFormat.PageTypeIndexNode;
-        page[1] = 0x01;
-        int entriesAreaSize = format.PageSize - format.OffsetIndexEntryMask - format.SizeIndexEntryMask;
-        ByteUtil.PutShort(page, 2, (short)entriesAreaSize);
-        // "No page" is written as 0, which is what Access writes — page 0 is the database
-        // header and can never be an index page, so it is unambiguous. Writing 0xFFFFFFFF here
-        // instead let seeks and range scans work but broke whole-index operations: Access walks
-        // the leaf chain to its end for COUNT(*) and MAX(...), and a -1 link is not a
-        // terminator to it, so both failed with "Invalid argument".
-        ByteUtil.PutInt(page, format.OffsetPrevIndexPage,      0);
-        ByteUtil.PutInt(page, format.OffsetNextIndexPage,      0);
-        ByteUtil.PutInt(page, format.OffsetChildTailIndexPage, 0);
-        return page;
-    }
-
-    // ── Records ───────────────────────────────────────────────────────────────
-
-    private record struct RawEntry(byte[] KeyBytes, byte[] RawBytes, int RowPtr, int SubPage);
-
-    private record struct LeafSplit(byte[] LeftMaxKey, int LeftMaxRowPtr,
-                                    byte[] RightMaxKey, int RightMaxRowPtr,
-                                    int NewSiblingPage);
 }

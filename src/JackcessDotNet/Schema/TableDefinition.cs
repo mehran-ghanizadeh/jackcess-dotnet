@@ -6,27 +6,26 @@ namespace JackcessDotNet;
 /// <summary>
 /// Holds the schema of a table plus the page-level state needed to write rows.
 /// </summary>
-public sealed class TableDefinition
+internal sealed class TableDefinition
 {
     private const int     MagicTableNumber = 1625;
+    private const int     MagicIndexNumber = 1923;
     private const byte    TableTypeUser    = 0x4E;
 
     private const byte    ColumnFlagFixedLen      = 0x01;
     private const byte    ColumnFlagUpdatable     = 0x02;
-    /// <summary>General-legacy text sort order (LCID 1033) — what Access stamps on columns.</summary>
-    private const short   GeneralLegacySortOrder  = 1033;
     private const byte    ColumnFlagAutoNumber    = 0x04;
     private const byte    ColumnFlagAutoNumberGuid= 0x40;
 
     // Per-index sort-flag bits (per Jackcess IndexData)
-    private const byte    AscendingColumnFlag     = 0x01;
+    internal const byte   AscendingColumnFlag     = 0x01;
     // Per-index index-data-flags byte (per Jackcess IndexData)
-    private const byte    UniqueIndexFlag         = 0x01;
-    /// <summary>Index disallows null components — Access sets it on a primary key.</summary>
-    private const byte    RequiredIndexFlag       = 0x08;
-    private const byte    UnknownIndexFlag        = 0x80;   // always set on Access 2000+ indexes
+    internal const byte   UniqueIndexFlag         = 0x01;
+    internal const byte   IgnoreNullsIndexFlag    = 0x02;
+    internal const byte   RequiredIndexFlag       = 0x08;
+    internal const byte   UnknownIndexFlag        = 0x80;   // always set on Access 2000+ indexes
     // Index slot's index-type byte
-    private const byte    PrimaryKeyIndexType     = 0x01;
+    internal const byte   PrimaryKeyIndexType     = 0x01;
     // Sentinel meaning "no related index"
     private const int     InvalidIndexNumber      = -1;
 
@@ -44,16 +43,29 @@ public sealed class TableDefinition
     /// <summary>Row index inside the umap page that holds the free-space bitmap.</summary>
     public int FreeSpaceRow     { get; set; }
 
-    // ── Primary-key index (optional) ─────────────────────────────────────────
-    /// <summary>Page number of the primary key index leaf page (0 if no primary key index).</summary>
-    public int     PrimaryKeyIndexPage   { get; set; }
+    private int? _freeSpaceUmapPage;
 
     /// <summary>
-    /// Row of <see cref="UmapPageNumber"/> holding the primary-key index's usage map, or -1
-    /// when the table has no index. Rows 0 and 1 are the table's own owned-pages and
-    /// free-space maps, so an index's map starts at row 2.
+    /// The page of the table's free-space map, the data pages where a row goes first (<see cref="ListedDataPages"/>):
+    /// what the definition names - 0 when it names none - which Access puts on the page of the owned-pages map, as this
+    /// library does for a table it creates. <see cref="UmapPageNumber"/> until set.
     /// </summary>
-    public int     IndexUmapRow          { get; set; } = -1;
+    internal int FreeSpaceUmapPage
+    {
+        get => _freeSpaceUmapPage ?? UmapPageNumber;
+        set => _freeSpaceUmapPage = value;
+    }
+
+    // ── Primary-key index (optional) ─────────────────────────────────────────
+    /// <summary>Page number of the primary key index's root page (0 if no primary key index).</summary>
+    public int     PrimaryKeyIndexPage   { get; set; }
+    /// <summary>
+    /// The usage map listing the primary key's index pages: its page (0 when there
+    /// is none) and row. A table this library makes keeps it on its own usage-map
+    /// page, in the row after the free-space map, as Access does.
+    /// </summary>
+    internal int   PrimaryKeyIndexUmapPage   { get; set; }
+    internal int   PrimaryKeyIndexUmapRow    { get; set; }
     /// <summary>
     /// Name of the primary key column for single-column PKs (null when there's
     /// no PK <i>or</i> the PK is composite). For composite PKs use
@@ -82,25 +94,91 @@ public sealed class TableDefinition
     // ── Long-value column usage maps (one per Memo/OLE column) ───────────────
     /// <summary>
     /// Usage-map page numbers for long-value (Memo/OLE) columns, keyed by column name.
-    /// Populated by <see cref="Database.CreateTable"/> before <see cref="Serialize"/> is called.
+    /// Populated by <see cref="Database.CreateTable(string, IEnumerable{ColumnDefinition}, string[])"/> before <see cref="Serialize"/> is called.
     /// </summary>
-    public Dictionary<string, int> LvalColumnUmapPages { get; }
-        = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LvalUmapRef> LvalColumnUmapPages { get; }
+        = new Dictionary<string, LvalUmapRef>(StringComparer.Ordinal);
 
     /// <summary>
-    /// Which row of <see cref="LvalColumnUmapPages"/>'s page holds each long-value column's map.
-    /// Absent means row 0, which is what a table this library creates uses — it gives every such
-    /// column a page to itself. Access shares one page across the table and its columns, so there
-    /// row 0 belongs to the table.
+    /// How the names of the table's columns and indexes are one to Access (<see cref="ObjectNames"/>): by General -
+    /// Legacy's keys, or in an Access 97 file by Access 97's.
     /// </summary>
-    public Dictionary<string, int> LvalColumnUmapRows { get; }
-        = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    internal ObjectNames Names { get; set; } = ObjectNames.GeneralLegacy;
 
     /// <summary>
-    /// Real B-tree indexes parsed from the on-disk TDEF (empty for tables this
-    /// library creates, since we don't yet serialize real index column blocks).
+    /// Whether an earlier version of this library created the table, so that its Text and Memo values are read by
+    /// their bytes (<see cref="Column.ReadsTextByContent"/>, #93).
+    /// </summary>
+    internal bool ReadsTextByContent { get; set; }
+
+    private HashSet<string>? _columnNameSet;
+
+    /// <summary>The names of the table's columns, exactly as the definition has them.</summary>
+    internal HashSet<string> ColumnNameSet => _columnNameSet ??= new HashSet<string>(Columns.Select(c => c.Name), StringComparer.Ordinal);
+
+    private bool? _hasColumnsThatAreOne;
+
+    /// <summary>
+    /// Whether two of the table's columns have names Access takes as one: a table Access let have them - it makes two
+    /// fields "x" and "x " - whose columns this library looks up only by their exact names when it writes a row.
+    /// </summary>
+    internal bool HasColumnsThatAreOne => _hasColumnsThatAreOne ??= Names.FirstTwoThatAreOne(Columns.Select(c => c.Name).ToList()) is not null;
+
+    /// <summary>
+    /// The column a lookup of <paramref name="name"/> finds: the column of exactly that name, or else the first whose
+    /// name Access takes as one with it (<see cref="ObjectNames.Find"/>); null when there is none.
+    /// </summary>
+    internal Column? FindColumn(string name)
+    {
+        for (int i = 0; i < Columns.Count; i++)
+            if (Columns[i].Name == name) return Columns[i];
+        int at = Names.Find(_columnNames ??= Columns.Select(c => c.Name).ToList(), name);
+        return at < 0 ? null : Columns[at];
+    }
+
+    // The columns' names in their order, for a lookup by a name of another spelling: a row a table gave looks up so.
+    private List<string>? _columnNames;
+
+    /// <summary>The index a lookup of <paramref name="name"/> finds, as <see cref="FindColumn"/> finds a column; null when there is none.</summary>
+    internal Index? FindIndex(string name)
+    {
+        for (int i = 0; i < Indexes.Count; i++)
+            if (Indexes[i].Name == name) return Indexes[i];
+        int at = Names.Find(Indexes.Select(ix => ix.Name).ToList(), name);
+        return at < 0 ? null : Indexes[at];
+    }
+
+    /// <summary>
+    /// The table's indexes: parsed from the on-disk TDEF, or those it was created with
+    /// (its primary key first).
     /// </summary>
     public IReadOnlyList<Index> Indexes { get; internal set; } = Array.Empty<Index>();
+
+    /// <summary>
+    /// True when the table has indexes this library did not read: its definition is damaged - its index blocks
+    /// run past its end, or it names an index column or block it has not. Such a table is not changed - a row
+    /// written without its index entries is one Access does not find through them.
+    /// </summary>
+    internal bool HasUnreadIndexes { get; set; }
+
+    /// <summary>
+    /// The column count a row of this table is written with: one more than the highest column number the table has
+    /// ever had. Access leaves a deleted column's number behind, so it can be more than <see cref="Columns"/> has.
+    /// 0 until the definition is read or written.
+    /// </summary>
+    internal int MaxColumnCount { get; set; }
+
+    /// <summary>
+    /// The number of variable-length offsets a row of this table is written with, a deleted column's among them.
+    /// 0 until the definition is read or written.
+    /// </summary>
+    internal int MaxVarColumnCount { get; set; }
+
+    /// <summary>
+    /// True when the table's columns were not all read: its definition is damaged, and ends before the column
+    /// names do. Such a table's rows are not written - a row laid out by half the columns is not one Access reads.
+    /// </summary>
+    internal bool HasUnreadColumns { get; set; }
 
     public TableDefinition(string name, IReadOnlyList<Column> columns)
     {
@@ -108,12 +186,35 @@ public sealed class TableDefinition
         Columns = columns ?? throw new ArgumentNullException(nameof(columns));
     }
 
+    /// <summary>The name Access gives a table's primary key index.</summary>
+    internal const string PrimaryKeyIndexName = "PrimaryKey";
+
+    /// <summary>
+    /// The indexes <see cref="Serialize"/> writes: <see cref="Indexes"/> when the table has them, and otherwise the
+    /// primary key the <c>PrimaryKey…</c> properties describe, as index 0.
+    /// </summary>
+    private IReadOnlyList<Index> IndexesToWrite(IReadOnlyList<string> pkColumns)
+    {
+        if (Indexes.Count > 0) return Indexes;
+        if (pkColumns.Count == 0 || PrimaryKeyIndexPage <= 0) return Array.Empty<Index>();
+
+        var columns = pkColumns.Select(name => new IndexColumn(
+            FindColumn(name) ?? throw new InvalidOperationException($"Primary key column '{name}' not found in table '{Name}'."),
+            AscendingColumnFlag)).ToList();
+        return new[]
+        {
+            new Index(PrimaryKeyIndexName, columns, PrimaryKeyIndexPage, indexNumber: 0,
+                      flags: UnknownIndexFlag | UniqueIndexFlag | RequiredIndexFlag, indexType: PrimaryKeyIndexType,
+                      indexDataNumber: 0, usedPagesUmapPage: PrimaryKeyIndexUmapPage, usedPagesUmapRow: PrimaryKeyIndexUmapRow),
+        };
+    }
+
     // ── Serialisation ─────────────────────────────────────────────────────────
 
     /// <summary>
     /// Serialises the table definition to a byte array that is ready to be written
-    /// as a TDEF page.  The page is exactly <see cref="JetFormat.PageSize"/> bytes;
-    /// unused trailing space is left as zero.
+    /// to its pages (<see cref="TdefBuffer.Write"/>): at least <see cref="JetFormat.PageSize"/> bytes,
+    /// and as many as the definition takes when that is more than a page; unused trailing space is left as zero.
     ///
     /// Layout produced (Jet4):
     ///   [0..62]   TDEF header  (63 bytes)
@@ -128,10 +229,8 @@ public sealed class TableDefinition
             throw new InvalidOperationException("Table must have at least one column.");
         if (Columns.Count > 255)
             throw new InvalidOperationException("Tables with more than 255 columns are not supported.");
-        if (format.Version == JetVersion.Jet3)
-            throw new NotSupportedException(
-                "Writing Jet3 (Access 97) tables is not yet supported. " +
-                "Jet3 column headers are 18 bytes with a different field layout than Jet4 (25 bytes).");
+        if (format.IsReadOnly)
+            throw PageFile.ReadOnlyFormat($"no definition of table '{Name}' is made for one.");
 
         // Compute column-name bytes (always UTF-16LE in TDEF)
         byte[][] nameBytes = Columns.Select(c => System.Text.Encoding.Unicode.GetBytes(c.Name)).ToArray();
@@ -141,15 +240,13 @@ public sealed class TableDefinition
             throw new InvalidOperationException(
                 $"Composite primary keys are limited to 10 columns; got {pkColumns.Count}.");
 
-        bool hasPrimaryKey = pkColumns.Count > 0 && PrimaryKeyIndexPage > 0;
-        int  numIndexes    = hasPrimaryKey ? 1 : 0;
-        int  numIndexSlots = hasPrimaryKey ? 1 : 0;
-
-        // Per-index sections sum to SizeIndexDefinition + SizeIndexColumnBlock + SizeIndexInfoBlock
-        // for one index, plus a length-prefixed "PrimaryKey" name.
-        byte[] pkNameBytes = hasPrimaryKey
-            ? System.Text.Encoding.Unicode.GetBytes("PrimaryKey")
-            : Array.Empty<byte>();
+        // The indexes to write: those the table was given, or, for a definition that only names a
+        // primary key, that key. One block per index's data, one slot and one name per index.
+        var indexes = IndexesToWrite(pkColumns);
+        var blocks  = indexes.GroupBy(ix => ix.IndexDataNumber).OrderBy(g => g.Key).Select(g => g.First()).ToList();
+        int  numIndexes    = blocks.Count;
+        int  numIndexSlots = indexes.Count;
+        byte[][] indexNameBytes = indexes.Select(ix => System.Text.Encoding.Unicode.GetBytes(ix.Name)).ToArray();
 
         int headerSize     = format.SizeTdefHeader;                  // 63 (Jet4) or 43 (Jet3)
         int idxDefSection  = numIndexes * format.SizeIndexDefinition;
@@ -157,36 +254,23 @@ public sealed class TableDefinition
         int nameSection    = nameBytes.Sum(b => 2 + b.Length);
         int idxColBlocks   = numIndexes * format.SizeIndexColumnBlock;
         int idxInfoBlocks  = numIndexSlots * format.SizeIndexInfoBlock;
-        int idxNameSection = numIndexSlots * (2 + pkNameBytes.Length);
-        int lvalSection    = Columns.Count(c => c.DataType.IsLongValue()) * 4;
+        int idxNameSection = indexNameBytes.Sum(b => 2 + b.Length);
+        int lvalSection    = Columns.Count(c => c.DataType.IsLongValue()) * 10;
         int trailerSize    = 2;
 
         int contentSize = headerSize + idxDefSection + colDefsSize + nameSection
                         + idxColBlocks + idxInfoBlocks + idxNameSection
                         + lvalSection + trailerSize;
-
-        // Usually one page, but a table with enough columns has a longer definition than that —
-        // Jet allows 255 — and it continues on further pages. The buffer covers the whole thing and
-        // TdefChain lays it out across as many pages as it takes.
-        var page = new byte[Math.Max(format.PageSize, contentSize)];
+        // The buffer is a full page at the least; content starts at byte 0. A definition longer than a page is
+        // laid out as one run of bytes, and put on its pages when it is written.
+        var page = new byte[Math.Max(contentSize, format.PageSize)];
 
         // ── 8-byte page prefix ────────────────────────────────────────────────
         page[0] = JetFormat.PageTypeTableDef;
         page[1] = 0x01;
-        ByteUtil.PutInt(page, 4, 0);   // next-TDEF-page = 0 (single-page table def)
-
-        // Bytes 2-3 hold the page's remaining free space. Access accounts for it as
-        // PageSize - 8 - definitionLength (an Access-written 1002-byte definition in a
-        // 4096-byte page records 3086), so mirror that rather than leaving it zero.
-        //
-        // This has to come *after* the prefix bytes above. Written before them, the two zeroed
-        // bytes that used to follow — a hand-written page[2] = page[3] = 0x00 — overwrote it, so
-        // every definition this library produced recorded free space 0 while the code read as
-        // though it recorded the real figure.
-        //
-        // The figure is the room left on the first page, so a definition that spills has none.
-        int firstPageContent = Math.Min(contentSize, format.PageSize - 8);
-        ByteUtil.PutShort(page, 2, (short)(format.PageSize - 8 - firstPageContent));
+        page[2] = 0x00;
+        page[3] = 0x00;
+        ByteUtil.PutInt(page, 4, 0);   // next-TDEF-page: set when the definition is put on its pages
 
         int pos = 8;
 
@@ -238,48 +322,56 @@ public sealed class TableDefinition
         short fixedOff = 0;
         short varIdx   = 0;
 
+        // A new table's columns are numbered in order and kept where their types usually are: variable-length
+        // values in column order, fixed-length ones one after another, each taking its length. A Yes/No column is
+        // given a byte it never uses (Access gives it none, at offset 0): Access reads and writes rows by the
+        // offsets the definition gives, so it reads these, and tables this library made before are laid out so.
+        // Each column is told its place, as one read from a definition is: rows are written by it (RowLayout).
         for (short i = 0; i < Columns.Count; i++)
         {
-            Columns[i].ColumnNumber = i;
-            if (Columns[i].DataType.IsVariableLength())
-                varIndexes[Columns[i]] = varIdx++;
+            var column = Columns[i];
+            column.Ordinal     = i;
+            column.IsVariableLength = column.DataType.IsVariableLength();
+            column.HasStoredPlace   = true;
+            if (column.IsVariableLength)
+            {
+                varIndexes[column] = varIdx;
+                column.VarLenTableIndex = varIdx++;
+                column.FixedDataOffset  = -1;
+            }
             else
             {
-                fixedOffsets[Columns[i]] = fixedOff;
-                fixedOff += (short)Columns[i].Length;
+                fixedOffsets[column] = fixedOff;
+                column.FixedDataOffset  = fixedOff;
+                column.VarLenTableIndex = -1;
+                fixedOff += (short)column.LengthInBytes;
             }
         }
+        MaxColumnCount    = Columns.Count;
+        MaxVarColumnCount = varIdx;
 
         // ── Column definitions (25 bytes each) ───────────────────────────────
-        // The variable-length-table index field carries the *running* counter for every
-        // column, not just the variable-length ones: a fixed column stores the index the
-        // next variable column will take. Access writes it that way, and writing 0 on
-        // fixed columns leaves it unable to read the table's rows at all (it reports
-        // "Not a valid bookmark") even though the row bytes themselves are fine.
-        short varCounter = 0;
-
         foreach (var col in Columns)
         {
             page[pos++] = (byte)col.DataType;
             ByteUtil.PutInt  (page, pos, MagicTableNumber); pos += 4;
-            ByteUtil.PutShort(page, pos, (short)col.ColumnNumber); pos += 2;
-            ByteUtil.PutShort(page, pos, varCounter); pos += 2;
-            if (col.DataType.IsVariableLength()) varCounter++;
-            ByteUtil.PutShort(page, pos, (short)col.ColumnNumber); pos += 2;
+            ByteUtil.PutShort(page, pos, (short)col.Ordinal); pos += 2;
+            ByteUtil.PutShort(page, pos, col.DataType.IsVariableLength() ? varIndexes[col] : (short)0); pos += 2;
+            ByteUtil.PutShort(page, pos, (short)col.Ordinal); pos += 2;
 
-            // These two bytes are precision+scale for Numeric and the text sort order for
-            // everything else — Access stamps the general-legacy LCID on every other type,
-            // including fixed numeric ones like Long and Money.
-            if (col.DataType == DataType.Numeric)
+            if (col.DataType is DataType.Text or DataType.Memo)
             {
-                page[pos++] = col.Precision;
-                page[pos++] = col.Scale;
+                // The order the column sorts in: Access keys a column with none in an order of its own.
+                // Access 97's orders have no Jet4 form; such a column sorts in General - Legacy.
+                (col.SortOrder.IsAccess97 ? SortOrder.GeneralLegacy : col.SortOrder).Write(page, pos, format);
+                pos += format.SizeSortOrder;
             }
             else
             {
-                ByteUtil.PutShort(page, pos, GeneralLegacySortOrder); pos += 2;
+                page[pos++] = col.DataType == DataType.Decimal ? col.Precision : (byte)0x00;
+                page[pos++] = col.DataType == DataType.Decimal ? col.Scale     : (byte)0x00;
+                ByteUtil.PutShort(page, pos, 0); pos += 2;
             }
-            for (int i = 2; i < format.SizeSortOrder; i++) page[pos++] = 0x00;
 
             byte flags = ColumnFlagUpdatable;
             if (!col.DataType.IsVariableLength()) flags |= ColumnFlagFixedLen;
@@ -287,12 +379,11 @@ public sealed class TableDefinition
                 flags |= (col.DataType == DataType.Guid ? ColumnFlagAutoNumberGuid : ColumnFlagAutoNumber);
 
             page[pos++] = flags;
-            // ext flags: bit 0x01 declares the column's text as compressed-unicode, which
-            // is what lets Access recognise the 0xFF 0xFE header the encoder writes.
-            page[pos++] = col.IsCompressedUnicode ? (byte)0x01 : (byte)0x00;
+            // Ext flags: bit 0 is "Unicode Compression", which Access sets on its new Text and Memo fields.
+            page[pos++] = (byte)((col.DataType is DataType.Text or DataType.Memo) && col.IsCompressedUnicode ? 0x01 : 0x00);
             ByteUtil.PutInt  (page, pos, 0); pos += 4;
             ByteUtil.PutShort(page, pos, col.DataType.IsVariableLength() ? (short)0 : fixedOffsets[col]); pos += 2;
-            ByteUtil.PutShort(page, pos, col.DataType.IsLongValue()      ? (short)0 : (short)col.Length); pos += 2;
+            ByteUtil.PutShort(page, pos, col.DataType.IsLongValue()      ? (short)0 : (short)col.LengthInBytes); pos += 2;
         }
 
         // ── Column names (length-prefixed UTF-16LE) ───────────────────────────
@@ -303,39 +394,29 @@ public sealed class TableDefinition
             pos += nameBytes[i].Length;
         }
 
-        // ── Index column block(s) + slot info + index name ────────────────────
-        // Only emitted when PrimaryKey is configured. Layout per Jackcess Java:
-        //   index column block: SkipBeforeIndex + 10×(short colNum + byte flags)
+        // ── Index column blocks, slots and names ──────────────────────────────
+        // As Access lays them out (and Jackcess reads them):
+        //   index column block: 4-byte magic + 10×(short colNum + byte flags)
         //                     + 4-byte umap ref + 4-byte root page
         //                     + SkipBeforeIndexFlags + 1-byte flags + SkipAfterIndexFlags
-        //   slot block:        SkipBeforeIndexSlot + 4-byte indexNumber + 4-byte indexDataNumber
+        //   slot block:        4-byte magic + 4-byte indexNumber + 4-byte indexDataNumber
         //                     + 1-byte relIndexType + 4-byte relIndexNumber + 4-byte relTablePage
         //                     + 1-byte cascadeUpdates + 1-byte cascadeDeletes + 1-byte indexType
         //                     + SkipAfterIndexSlot
         //   slot name:         length-prefixed UTF-16LE
-        if (hasPrimaryKey)
+        foreach (var index in blocks)
         {
-            // Map every PK column name → its column number; throw if any is missing.
-            short[] pkColumnNumbers = pkColumns.Select(name =>
-            {
-                var col = Columns.FirstOrDefault(c =>
-                    string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
-                if (col is null)
-                    throw new InvalidOperationException(
-                        $"Primary key column '{name}' not found in table '{Name}'.");
-                return (short)col.ColumnNumber;
-            }).ToArray();
-
             int blockStart = pos;
+            if (format.SkipBeforeIndex >= 4) ByteUtil.PutInt(page, pos, MagicIndexNumber);
             int p = pos + format.SkipBeforeIndex;
 
-            // 10 column slots: populated PK columns ASC, remaining slots = COLUMN_UNUSED (-1).
-            for (int c = 0; c < 10; c++)
+            // 10 column slots: the index's columns, then COLUMN_UNUSED (-1).
+            for (int c = 0; c < IndexDefinition.MaxColumns; c++)
             {
-                if (c < pkColumnNumbers.Length)
+                if (c < index.Columns.Count)
                 {
-                    ByteUtil.PutShort(page, p, pkColumnNumbers[c]); p += 2;
-                    page[p++] = AscendingColumnFlag;
+                    ByteUtil.PutShort(page, p, (short)index.Columns[c].Column.Ordinal); p += 2;
+                    page[p++] = index.Columns[c].Flags;
                 }
                 else
                 {
@@ -343,52 +424,53 @@ public sealed class TableDefinition
                     page[p++] = 0x00;
                 }
             }
-            // Usage-map reference: 1-byte row + 3-byte page. An index has its own map, kept as
-            // a further row of the table's usage-map page. Leaving this blank is what made
-            // Access reject an indexed table outright ("Not a valid bookmark") — it could not
-            // find the index's page map, however few rows the table had.
-            page[p++] = (byte)(IndexUmapRow >= 0 ? IndexUmapRow : 0);
-            ByteUtil.Put3ByteInt(page, p, IndexUmapRow >= 0 ? UmapPageNumber : 0); p += 3;
-
-            // Root page = PK index leaf page.
-            ByteUtil.PutInt(page, p, PrimaryKeyIndexPage); p += 4;
+            // The index's used-pages UsageMap ref (1-byte row + 3-byte page).
+            page[p] = (byte)index.UsedPagesUmapRow;
+            ByteUtil.Put3ByteInt(page, p + 1, index.UsedPagesUmapPage);
+            p += 4;
+            ByteUtil.PutInt(page, p, index.RootPageNumber); p += 4;
             p += format.SkipBeforeIndexFlags;
-            // A primary key is unique *and* required — Access writes 0x89 here, and we were
-            // writing 0x81.
-            page[p++] = (byte)(UnknownIndexFlag | UniqueIndexFlag | RequiredIndexFlag);
+            page[p++] = index.Flags;
             // SkipAfterIndexFlags absorbed by the block-size advance below.
             pos = blockStart + format.SizeIndexColumnBlock;
+        }
 
-            // Logical-index slot block. Access and Jackcess both open it with the same magic
-            // table number the column definitions carry. Leaving those four bytes zero still
-            // allowed seeks and range scans through the index, but Access could not answer
-            // COUNT(*) or MAX(...) from it — those failed with "Invalid argument".
+        foreach (var index in indexes)
+        {
             int slotStart = pos;
-            if (format.SkipBeforeIndexSlot >= 4)
-                ByteUtil.PutInt(page, slotStart, MagicTableNumber);
-            p = pos + format.SkipBeforeIndexSlot;
-            ByteUtil.PutInt(page, p, 0);                   p += 4;   // indexNumber
-            ByteUtil.PutInt(page, p, 0);                   p += 4;   // indexDataNumber
+            if (format.SkipBeforeIndexSlot >= 4) ByteUtil.PutInt(page, pos, MagicTableNumber);
+            int p = pos + format.SkipBeforeIndexSlot;
+            ByteUtil.PutInt(page, p, index.IndexNumber);      p += 4;
+            ByteUtil.PutInt(page, p, index.IndexDataNumber);  p += 4;
             p += 1;                                                 // relIndexType
             ByteUtil.PutInt(page, p, InvalidIndexNumber);  p += 4;   // relIndexNumber
             p += 4;                                                 // relTablePage
-            p += 2;                                                 // cascadeUpdates + cascadeDeletes
-            page[p] = PrimaryKeyIndexType;
+            // cascadeUpdates + cascadeDeletes: 4 in each, as Access writes them in a slot that is no relationship's.
+            page[p++] = TdefEditor.NoRelationshipCascade;
+            page[p++] = TdefEditor.NoRelationshipCascade;
+            page[p] = index.IndexType;
             pos = slotStart + format.SizeIndexInfoBlock;
-
-            // Length-prefixed "PrimaryKey" name.
-            ByteUtil.PutShort(page, pos, (short)pkNameBytes.Length); pos += 2;
-            Array.Copy(pkNameBytes, 0, page, pos, pkNameBytes.Length);
-            pos += pkNameBytes.Length;
         }
 
-        // ── LVAL column usage-map references (4 bytes each: 1-byte row + 3-byte page) ──
-        // One entry per long-value (Memo/OLE) column, in column-number order.
-        foreach (var col in Columns.Where(c => c.DataType.IsLongValue()))
+        foreach (byte[] indexName in indexNameBytes)
         {
-            LvalColumnUmapPages.TryGetValue(col.Name, out int lvalPage);
-            page[pos++] = 0;                                  // row 0 = owned-pages bitmap
-            ByteUtil.Put3ByteInt(page, pos, lvalPage); pos += 3;
+            ByteUtil.PutShort(page, pos, (short)indexName.Length); pos += 2;
+            Array.Copy(indexName, 0, page, pos, indexName.Length);
+            pos += indexName.Length;
+        }
+
+        // ── LVAL column usage-map references ─────────────────────────────────
+        // Real format (see LvalUmapRef): 10 bytes per entry, column-number
+        // prefixed, 0xFFFF terminated (the trailer below doubles as terminator).
+        foreach (var col in Columns.Where(c => c.DataType.IsLongValue())
+                                   .OrderBy(c => c.Ordinal))
+        {
+            if (!LvalColumnUmapPages.TryGetValue(col.Name, out var lvalRef)) continue;
+            ByteUtil.PutShort(page, pos, (short)col.Ordinal); pos += 2;
+            page[pos++] = (byte)lvalRef.OwnedRow;
+            ByteUtil.Put3ByteInt(page, pos, lvalRef.OwnedPage); pos += 3;
+            page[pos++] = (byte)lvalRef.FreeRow;
+            ByteUtil.Put3ByteInt(page, pos, lvalRef.FreePage); pos += 3;
         }
 
         // ── Trailer ───────────────────────────────────────────────────────────

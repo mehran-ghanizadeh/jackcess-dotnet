@@ -1,6 +1,5 @@
 using System.IO;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace JackcessDotNet.Tests;
 
@@ -14,11 +13,8 @@ public sealed class IndexMetadataTests
     private readonly ITestOutputHelper _output;
     public IndexMetadataTests(ITestOutputHelper output) => _output = output;
 
-    private static string? CorpusRoot()
-    {
-        const string root = @"D:/Projects/jackcess-jackcess-5.0.0/src/test/resources/data";
-        return Directory.Exists(root) ? root : null;
-    }
+    // Corpus lives in-repo under tests/corpus; TestCorpus is the one resolver.
+    private static string? CorpusRoot() => TestCorpus.Root;
 
     [Fact]
     public void Indexes_ParsedForCommon1V2000_AtLeastOneTableHasPrimaryKey()
@@ -31,7 +27,7 @@ public sealed class IndexMetadataTests
         using var db = Database.Open(path);
 
         bool sawPk = false;
-        foreach (var name in db.ListTables(includeSystem: false))
+        foreach (var name in db.GetTableNames())
         {
             var t = db.GetTable(name);
             _output.WriteLine($"{name}: {t.Indexes.Count} index(es)");
@@ -56,7 +52,7 @@ public sealed class IndexMetadataTests
         using var db = Database.Open(path);
 
         bool sawPk = false;
-        foreach (var name in db.ListTables(includeSystem: false))
+        foreach (var name in db.GetTableNames())
         {
             var t = db.GetTable(name);
             _output.WriteLine($"{name}: {t.Indexes.Count} index(es)");
@@ -79,7 +75,7 @@ public sealed class IndexMetadataTests
         if (!File.Exists(path)) return;
 
         using var db = Database.Open(path);
-        foreach (var name in db.ListTables(includeSystem: false))
+        foreach (var name in db.GetTableNames())
         {
             var t = db.GetTable(name);
             foreach (var ix in t.Indexes)
@@ -101,12 +97,12 @@ public sealed class IndexMetadataTests
         string path = Path.Combine(Path.GetTempPath(), $"idx_meta_{Guid.NewGuid():N}.mdb");
         try
         {
-            using (var db = Database.Create(path, JetVersion.Jet4))
+            using (var db = Database.Create(path, FileFormat.Access2000))
             {
                 db.CreateTable("Foo", new[]
                 {
-                    new ColumnBuilder("Id",   DataType.Long).Build(),
-                    new ColumnBuilder("Name", DataType.Text).MaxLength(20).Build(),
+                    new ColumnDefinition("Id",   DataType.Int32),
+                    new ColumnDefinition("Name", DataType.Text) { MaxLength = 20 },
                 }, primaryKey: "Id");
             }
 
@@ -134,12 +130,12 @@ public sealed class IndexMetadataTests
         string path = Path.Combine(Path.GetTempPath(), $"idx_meta_{Guid.NewGuid():N}.mdb");
         try
         {
-            using (var db = Database.Create(path, JetVersion.Jet4))
+            using (var db = Database.Create(path, FileFormat.Access2000))
             {
                 db.CreateTable("Foo", new[]
                 {
-                    new ColumnBuilder("Id",   DataType.Long).Build(),
-                    new ColumnBuilder("Name", DataType.Text).MaxLength(20).Build(),
+                    new ColumnDefinition("Id",   DataType.Int32),
+                    new ColumnDefinition("Name", DataType.Text) { MaxLength = 20 },
                 });
             }
 

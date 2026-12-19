@@ -1,0 +1,61 @@
+# What DAO.DBEngine.120 (32-bit) reads of access97-cp936.mdb, made with code page 936 by tools/access97-code-page-fixture.ps1, with each code page it was read with first on each line. \N is a null.
+936	table	城市
+936	column	城市	Id
+936	column	城市	名称
+936	index	城市	按名称	名称
+936	index	城市	PrimaryKey	Id
+936	tabledef	城市	城市
+936	row	1	北京
+936	row	2	上海
+936	row	3	汉字
+936	row	4	简体
+936	row	5	Москва
+936	row	6	ＡＢＣ
+936	row	7	na?ve
+936	row	8	€100
+936	row	9	Abc
+936	seek	北京	1
+936	seek	上海	2
+936	seek	汉字	3
+936	seek	简体	4
+936	seek	Москва	5
+936	seek	МОСКВА	-
+936	seek	москва	-
+936	seek	ＡＢＣ	6
+936	seek	ａｂｃ	6
+936	seek	naïve	7
+936	seek	NAÏVE	7
+936	seek	€100	8
+936	seek	Abc	9
+936	seek	ABC	9
+936	seek	abc	9
+1252	table	³ÇÊÐ
+1252	column	³ÇÊÐ	Id
+1252	column	³ÇÊÐ	Ãû³Æ
+1252	index	³ÇÊÐ	°´Ãû³Æ	Ãû³Æ
+1252	index	³ÇÊÐ	PrimaryKey	Id
+1252	tabledef	城市	-
+1252	row	1	±±¾©
+1252	row	2	ÉÏº£
+1252	row	3	ºº×Ö
+1252	row	4	¼òÌå
+1252	row	5	§®§à§ã§Ü§Ó§Ñ
+1252	row	6	£Á£Â£Ã
+1252	row	7	na?ve
+1252	row	8	€100
+1252	row	9	Abc
+1252	seek	北京	-
+1252	seek	上海	-
+1252	seek	汉字	-
+1252	seek	简体	-
+1252	seek	Москва	-
+1252	seek	МОСКВА	-
+1252	seek	москва	-
+1252	seek	ＡＢＣ	9
+1252	seek	ａｂｃ	9
+1252	seek	naïve	-
+1252	seek	NAÏVE	-
+1252	seek	€100	8
+1252	seek	Abc	9
+1252	seek	ABC	9
+1252	seek	abc	9

@@ -18,14 +18,14 @@ public sealed class CompositePrimaryKeyTests : IDisposable
     [Fact]
     public void CreateTable_WithCompositePK_PersistsAllColumnsInIndex()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             db.CreateTable("Orders", new[]
             {
-                new ColumnBuilder("CustomerId", DataType.Long).Build(),
-                new ColumnBuilder("OrderId",    DataType.Long).Build(),
-                new ColumnBuilder("Total",      DataType.Money).Build(),
-            }, primaryKeyColumns: new[] { "CustomerId", "OrderId" });
+                new ColumnDefinition("CustomerId", DataType.Int32),
+                new ColumnDefinition("OrderId",    DataType.Int32),
+                new ColumnDefinition("Total",      DataType.Currency),
+            }, primaryKey: new[] { "CustomerId", "OrderId" });
         }
 
         using var reopen = Database.Open(_path);
@@ -39,14 +39,14 @@ public sealed class CompositePrimaryKeyTests : IDisposable
     [Fact]
     public void Insert_WithCompositePK_RowsRoundTrip()
     {
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Orders", new[]
             {
-                new ColumnBuilder("CustomerId", DataType.Long).Build(),
-                new ColumnBuilder("OrderId",    DataType.Long).Build(),
-                new ColumnBuilder("Total",      DataType.Money).Build(),
-            }, primaryKeyColumns: new[] { "CustomerId", "OrderId" });
+                new ColumnDefinition("CustomerId", DataType.Int32),
+                new ColumnDefinition("OrderId",    DataType.Int32),
+                new ColumnDefinition("Total",      DataType.Currency),
+            }, primaryKey: new[] { "CustomerId", "OrderId" });
 
             for (int c = 1; c <= 3; c++)
                 for (int o = 100; o < 105; o++)
@@ -59,7 +59,7 @@ public sealed class CompositePrimaryKeyTests : IDisposable
         }
 
         using var reopen = Database.Open(_path);
-        var rows = reopen.GetTable("Orders").ReadAllRows();
+        var rows = reopen.GetTable("Orders").Rows.ToList();
         Assert.Equal(15, rows.Count);
 
         // Spot-check a value to confirm decoder still works on a composite-PK table.
@@ -73,13 +73,13 @@ public sealed class CompositePrimaryKeyTests : IDisposable
     {
         // A single-column PK on CustomerId would reject the second row; the
         // composite PK only requires the (CustomerId, OrderId) tuple to be unique.
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Orders", new[]
             {
-                new ColumnBuilder("CustomerId", DataType.Long).Build(),
-                new ColumnBuilder("OrderId",    DataType.Long).Build(),
-            }, primaryKeyColumns: new[] { "CustomerId", "OrderId" });
+                new ColumnDefinition("CustomerId", DataType.Int32),
+                new ColumnDefinition("OrderId",    DataType.Int32),
+            }, primaryKey: new[] { "CustomerId", "OrderId" });
 
             t.Insert(new Row { ["CustomerId"] = 1, ["OrderId"] = 100 });
             t.Insert(new Row { ["CustomerId"] = 1, ["OrderId"] = 101 });   // dup CustomerId, OK
@@ -87,29 +87,39 @@ public sealed class CompositePrimaryKeyTests : IDisposable
         }
 
         using var reopen = Database.Open(_path);
-        Assert.Equal(3, reopen.GetTable("Orders").ReadAllRows().Count);
+        Assert.Equal(3, reopen.GetTable("Orders").Rows.Count());
     }
 
     [Fact]
-    public void CreateTable_Rejects_EmptyCompositeKey()
+    public void CreateTable_WithNoKeyColumns_MakesATableWithNoPrimaryKey()
     {
-        using var db = Database.Create(_path, JetVersion.Jet4);
-        Assert.Throws<ArgumentException>(() => db.CreateTable("X",
-            new[] { new ColumnBuilder("Id", DataType.Long).Build() },
-            primaryKeyColumns: Array.Empty<string>()));
+        using var db = Database.Create(_path, FileFormat.Access2000);
+        var columns = new[] { new ColumnDefinition("Id", DataType.Int32) };
+
+        Assert.Empty(db.CreateTable("None", columns).Indexes);
+        Assert.Empty(db.CreateTable("Empty", columns, primaryKey: Array.Empty<string>()).Indexes);
+        Assert.Empty(db.CreateTable("Null", columns, (string[])null!).Indexes);
+        Assert.Empty(db.CreateTable("EmptyWithIndexes", columns, Array.Empty<string>(), Array.Empty<IndexDefinition>()).Indexes);
+        Assert.Empty(db.CreateTable("NullWithIndexes", columns, null, Array.Empty<IndexDefinition>()).Indexes);
+
+        // A key column with no name is the caller's mistake, and makes no table.
+        Assert.Throws<ArgumentException>(() => db.CreateTable("Blank", columns, ""));
+        Assert.Throws<ArgumentException>(() => db.CreateTable("NullName", columns, new string[] { null! }));
+        Assert.DoesNotContain("Blank", db.GetTableNames());
+        Assert.DoesNotContain("NullName", db.GetTableNames());
     }
 
     [Fact]
     public void CreateTable_Rejects_MoreThanTenPkColumns()
     {
-        using var db = Database.Create(_path, JetVersion.Jet4);
+        using var db = Database.Create(_path, FileFormat.Access2000);
 
         var columns = Enumerable.Range(0, 11)
-            .Select(i => new ColumnBuilder($"C{i}", DataType.Long).Build()).ToArray();
+            .Select(i => new ColumnDefinition($"C{i}", DataType.Int32)).ToArray();
         var pkNames = columns.Select(c => c.Name).ToArray();
 
-        Assert.Throws<InvalidOperationException>(
-            () => db.CreateTable("TooMany", columns, primaryKeyColumns: pkNames));
+        Assert.Throws<ArgumentException>(
+            () => db.CreateTable("TooMany", columns, primaryKey: pkNames));
     }
 
     [Fact]
@@ -118,14 +128,14 @@ public sealed class CompositePrimaryKeyTests : IDisposable
         // Composite of Text + Long — exercises the per-column encoder dispatch
         // (text path produces variable-length compressed bytes, Long is a
         // fixed-width XOR-biased run).
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             var t = db.CreateTable("Sessions", new[]
             {
-                new ColumnBuilder("UserId",     DataType.Text).MaxLength(20).Build(),
-                new ColumnBuilder("LoginEpoch", DataType.Long).Build(),
-                new ColumnBuilder("UserAgent",  DataType.Text).MaxLength(100).Build(),
-            }, primaryKeyColumns: new[] { "UserId", "LoginEpoch" });
+                new ColumnDefinition("UserId",     DataType.Text) { MaxLength = 20 },
+                new ColumnDefinition("LoginEpoch", DataType.Int32),
+                new ColumnDefinition("UserAgent",  DataType.Text) { MaxLength = 100 },
+            }, primaryKey: new[] { "UserId", "LoginEpoch" });
 
             t.Insert(new Row { ["UserId"] = "alice", ["LoginEpoch"] = 1000, ["UserAgent"] = "Chrome" });
             t.Insert(new Row { ["UserId"] = "alice", ["LoginEpoch"] = 2000, ["UserAgent"] = "Firefox" });
@@ -133,7 +143,7 @@ public sealed class CompositePrimaryKeyTests : IDisposable
         }
 
         using var reopen = Database.Open(_path);
-        var rows = reopen.GetTable("Sessions").ReadAllRows();
+        var rows = reopen.GetTable("Sessions").Rows.ToList();
         Assert.Equal(3, rows.Count);
 
         var alice1000 = rows.Single(r =>
@@ -147,40 +157,38 @@ public sealed class CompositePrimaryKeyTests : IDisposable
         // Three rows that would all collide on a single-column PK if Jackcess
         // happened to only index the first column. Composite PK encodes the
         // full tuple, so all three coexist.
-        using var db = Database.Create(_path, JetVersion.Jet4);
+        using var db = Database.Create(_path, FileFormat.Access2000);
         var t = db.CreateTable("Orders", new[]
         {
-            new ColumnBuilder("CustomerId", DataType.Long).Build(),
-            new ColumnBuilder("OrderId",    DataType.Long).Build(),
-            new ColumnBuilder("Total",      DataType.Money).Build(),
-        }, primaryKeyColumns: new[] { "CustomerId", "OrderId" });
+            new ColumnDefinition("CustomerId", DataType.Int32),
+            new ColumnDefinition("OrderId",    DataType.Int32),
+            new ColumnDefinition("Total",      DataType.Currency),
+        }, primaryKey: new[] { "CustomerId", "OrderId" });
 
         t.Insert(new Row { ["CustomerId"] = 1, ["OrderId"] = 100, ["Total"] = 5m  });
         t.Insert(new Row { ["CustomerId"] = 1, ["OrderId"] = 101, ["Total"] = 10m });
         t.Insert(new Row { ["CustomerId"] = 2, ["OrderId"] = 100, ["Total"] = 15m });
 
-        var rows = t.ReadAllRows();
+        var rows = t.Rows.ToList();
         Assert.Equal(3, rows.Count);
     }
 
     [Fact]
     public void CompositePK_NullComponent_Throws()
     {
-        // Null components in composite keys aren't supported (would need a
-        // per-column null marker). Confirm the importer/writer rejects them
-        // explicitly rather than silently inserting a "blank" PK entry.
-        using var db = Database.Create(_path, JetVersion.Jet4);
+        // A primary key takes no null, as in Access: the row is refused before
+        // anything of it is written. (It used to go in with no entry in the key,
+        // a row Access did not find through it.)
+        using var db = Database.Create(_path, FileFormat.Access2000);
         var t = db.CreateTable("T", new[]
         {
-            new ColumnBuilder("A", DataType.Long).Build(),
-            new ColumnBuilder("B", DataType.Long).Build(),
-        }, primaryKeyColumns: new[] { "A", "B" });
+            new ColumnDefinition("A", DataType.Int32),
+            new ColumnDefinition("B", DataType.Int32),
+        }, primaryKey: new[] { "A", "B" });
 
-        // Inserting a row with one PK component null: the MaybeAddPrimaryKeyIndexEntry
-        // helper skips the index entry, so the row goes in but no index entry exists.
-        // No exception is thrown — but FindRowByPrimaryKey won't find it via PK lookup.
-        t.Insert(new Row { ["A"] = 1, ["B"] = null });
-        Assert.Single(t.ReadAllRows());
+        var refused = Assert.Throws<ConstraintViolationException>(() => t.Insert(new Row { ["A"] = 1, ["B"] = null }));
+        Assert.Contains("primary key does not take a null", refused.Message);
+        Assert.Empty(t.Rows);
     }
 
     [Fact]
@@ -188,13 +196,13 @@ public sealed class CompositePrimaryKeyTests : IDisposable
     {
         // primaryKeyColumns with one entry should behave identically to the
         // single-string primaryKey overload — no regression for existing callers.
-        using (var db = Database.Create(_path, JetVersion.Jet4))
+        using (var db = Database.Create(_path, FileFormat.Access2000))
         {
             db.CreateTable("People", new[]
             {
-                new ColumnBuilder("Id",   DataType.Long).Build(),
-                new ColumnBuilder("Name", DataType.Text).MaxLength(50).Build(),
-            }, primaryKeyColumns: new[] { "Id" })
+                new ColumnDefinition("Id",   DataType.Int32),
+                new ColumnDefinition("Name", DataType.Text) { MaxLength = 50 },
+            }, primaryKey: new[] { "Id" })
             .Insert(new Row { ["Id"] = 1, ["Name"] = "Alice" });
         }
 
@@ -205,8 +213,8 @@ public sealed class CompositePrimaryKeyTests : IDisposable
         Assert.Equal("Id", pk.Columns[0].Column.Name);
 
         // FindRowByPrimaryKey (single-column path) still works.
-        var cur = t.NewIndexCursor();
-        var row = cur.FindRowByPrimaryKey(1);
+        var cur = t.CreateIndexCursor();
+        var row = cur.Table.FindRowByPrimaryKey(1);
         Assert.NotNull(row);
         Assert.Equal("Alice", row!["Name"]);
     }
