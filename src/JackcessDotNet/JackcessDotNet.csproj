@@ -44,7 +44,7 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <!-- nuget.org shows this under "Release Notes"; the full history ships in CHANGELOG.md. -->
-    <PackageReleaseNotes>See CHANGELOG.md in the package, or https://github.com/markmario/jackcess-dotnet/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>JackcessDotNet fork: CHANGELOG in the package or https://github.com/mehran-ghanizadeh/jackcess-dotnet/blob/main/CHANGELOG.md — engine lineage: https://github.com/markmario/jackcess-dotnet</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

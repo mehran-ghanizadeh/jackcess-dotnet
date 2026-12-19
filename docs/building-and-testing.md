@@ -180,6 +180,9 @@ dotnet run --project tools/CorpusDump --configuration Release -- tests/corpus <o
 
 ## Reporting problems
 
-Report problems and track work in this repository's [issues](https://github.com/markmario/jackcess-dotnet/issues).
+Report problems with the **`JackcessDotNet`** package in this repository's
+[issues](https://github.com/mehran-ghanizadeh/jackcess-dotnet/issues). Engine behaviour shared with
+[`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet) may already be discussed or fixed in
+[its issues](https://github.com/markmario/jackcess-dotnet/issues) — check there before opening a duplicate.
 
 [Back to contents](README.md)

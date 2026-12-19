@@ -6,16 +6,28 @@ rather than what Java Jackcess does. What changed in the public API since that p
 
 ## Where this started
 
-This project started from release 1.2.2 of
-[`mehran-ghanizadeh/jackcess-dotnet`](https://github.com/mehran-ghanizadeh/jackcess-dotnet) and is now
-maintained on its own, with its own package, `Jackcess.Net`. It is not a release of the Jackcess project, and
-neither the Jackcess authors nor Mehran Ghanizadeh maintain or endorse it. It differs from that port in two ways:
+Three layers, oldest first:
 
-- **.NET Framework.** The `JackcessDotNet` package on nuget.org ships a `net10.0` assembly and nothing
-  else (checked for 2.0.0 and 3.1.0), so nothing on .NET Framework can use it. This one ships `net10.0`,
-  `net11.0`, `net48` and `netstandard2.0`. See [Supported frameworks](getting-started.md#supported-frameworks).
-- **Files Microsoft Access accepts.** The files this library writes are checked against Access's own engine
-  (ACE), not only read back by the library that wrote them. See [What this fork changes](#what-this-fork-changes).
+1. **Java Jackcess** — [`spannm/jackcess`](https://github.com/spannm/jackcess) defines the Jet behaviour and
+   test corpus this family of ports follows.
+2. **`JackcessDotNet` (Mehran Ghanizadeh)** — [`mehran-ghanizadeh/jackcess-dotnet`](https://github.com/mehran-ghanizadeh/jackcess-dotnet)
+   began as a C# port (from Java via release 1.2.2 of that line). The NuGet id **`JackcessDotNet`** and namespace
+   `JackcessDotNet` come from here; 3.x added APIs such as `ImportOptions.TreatNullAsBlank` that existing apps rely on.
+3. **Integrated engine (markmario)** — From **4.0.0-preview.1** onward, this repository merges
+   [`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet) into that line. That upstream repo
+   publishes **`Jackcess.Net`** on NuGet; it is where most ongoing engine work, Access referee tests, and
+   format fixes land first. This fork keeps **`JackcessDotNet`** as the package id and preserves the legacy public
+   API on top of markmario's tree. Upstream docs and issue history:
+   [markmario/jackcess-dotnet](https://github.com/markmario/jackcess-dotnet) ·
+   [CHANGELOG](https://github.com/markmario/jackcess-dotnet/blob/main/CHANGELOG.md).
+
+Neither the Jackcess authors nor the maintainers of the other repositories endorse this package; report problems
+**here** for `JackcessDotNet` packaging and compatibility, and consider **markmario's repo** when the bug is in
+shared engine behaviour already fixed upstream.
+
+Compared with pre-4.0 `JackcessDotNet` releases, this line also inherits markmario's emphasis that files written
+are checked against Access (ACE), not only round-tripped in-process — see [What this fork changes](#what-this-fork-changes)
+and [Supported frameworks](getting-started.md#supported-frameworks) for the current target frameworks.
 
 The library is a C# port of the [`spannm/jackcess`](https://github.com/spannm/jackcess) Java
 project (a maintained fork of the original [Jackcess](https://jackcess.sourceforge.io/)
@@ -27,8 +39,8 @@ Access ([below](#where-this-library-and-java-jackcess-differ)).
 
 Each of these was found by having Access or ACE open a file the engine wrote.
 
-- **Four target frameworks:** `net10.0`, `net11.0`, `net48` and `netstandard2.0`, each of them tested
-  ([Supported frameworks](getting-started.md#supported-frameworks)).
+- **Multiple target frameworks:** `net10.0`, `net48` and `netstandard2.0` in this package (see
+  [Supported frameworks](getting-started.md#supported-frameworks)); markmario's upstream may add further TFMs.
 - **Files up to the format's own limit.** A table's usage map grows past its first window of pages, as
   Access's does, up to the 2 GB a Jet file can be. Before, a file could not be written past about 2 MB
   ([How a file grows](storage.md#how-a-file-grows)).

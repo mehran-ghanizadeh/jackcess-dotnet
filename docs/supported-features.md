@@ -1,8 +1,9 @@
 # What is and is not supported
 
 A checklist of what the library does, each with the page that has the detail; the limits to know about; and what
-it does not do. Work not yet done is tracked in this repository's
-[issues](https://github.com/markmario/jackcess-dotnet/issues).
+it does not do. Work not yet done is tracked in
+[this repository's issues](https://github.com/mehran-ghanizadeh/jackcess-dotnet/issues) and, for the shared
+engine, often in [`markmario/jackcess-dotnet` issues](https://github.com/markmario/jackcess-dotnet/issues).
 
 ## Status
 

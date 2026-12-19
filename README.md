@@ -20,6 +20,16 @@ by James Ahlborn). The upstream Java project remains the source of truth for the
 file format; this port tracks its behaviour and reuses its test corpus for
 verification.
 
+### Lineage
+
+| Layer | Repository | Role |
+| ----- | ---------- | ---- |
+| File format | [`spannm/jackcess`](https://github.com/spannm/jackcess) (Java) | Behaviour and test corpus this port follows |
+| .NET engine (4.x) | [`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet) | Active .NET port (`Jackcess.Net` on NuGet); **4.0+ integrates its `main` here** |
+| This package | [`mehran-ghanizadeh/jackcess-dotnet`](https://github.com/mehran-ghanizadeh/jackcess-dotnet) | **`JackcessDotNet` on NuGet** — same namespace as older releases, plus legacy APIs (`TreatNullAsBlank`, `ListTables`, `ExportToDataTable`, …) kept for existing apps |
+
+Engine fixes and format work often land first in [markmario/jackcess-dotnet](https://github.com/markmario/jackcess-dotnet); this repo tracks those merges. More detail: [docs/differences.md](docs/differences.md).
+
 ## Install
 
 ```

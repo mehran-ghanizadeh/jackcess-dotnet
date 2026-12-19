@@ -4,17 +4,21 @@ Installing the package, which of its assemblies each framework gets, referencing
 package, and opening or creating a database. The [quick start](../README.md#quick-start) is a first program; the
 other pages, listed in the [contents](README.md), go into each part.
 
+**Upstream .NET port:** the 4.x codebase is integrated from
+[`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet) (NuGet package **`Jackcess.Net`**).
+This repository publishes **`JackcessDotNet`** — same assembly/namespace as older Mehran Ghanizadeh releases, with
+that engine underneath. See [Where this started](differences.md#where-this-started).
+
 ## Installing
 
 ```
-dotnet add package Jackcess.Net
+dotnet add package JackcessDotNet
 ```
 
-The package ID is not the assembly name. The assembly and the namespace are `JackcessDotNet`, as in the
-port this started from, so `using JackcessDotNet;` is unchanged; `dotnet add package JackcessDotNet` installs
-that other port's package, not this one. Versions start at 2.0.0, because the public API changed after the
-1.2.2 this started from. If you distribute a build, the [Apache License 2.0](../LICENSE) and [NOTICE](../NOTICE)
-have to travel with it; the package carries both.
+The assembly and namespace are `JackcessDotNet`. On nuget.org, package id **`JackcessDotNet`** is **this** line;
+package id **`Jackcess.Net`** is [markmario's port](https://www.nuget.org/packages/Jackcess.Net) — related, not
+interchangeable without API adjustments. If you distribute a build, the [Apache License 2.0](../LICENSE) and
+[NOTICE](../NOTICE) have to travel with it; the package carries both.
 
 ## Supported frameworks
 
@@ -36,12 +40,15 @@ more versions of Windows and the code is the same. The public API is the same ac
 
 ## Referencing the source
 
-It can also be referenced from source, by a project that builds it with its own: take this repository as a git
-submodule and reference `src/JackcessDotNet/JackcessDotNet.csproj`:
+It can also be referenced from source, by a project that builds it with its own: take **this** repository (the
+`JackcessDotNet` package line) as a git submodule and reference `src/JackcessDotNet/JackcessDotNet.csproj`:
 
 ```
-git submodule add https://github.com/markmario/jackcess-dotnet.git ext/jackcess-dotnet
+git submodule add https://github.com/mehran-ghanizadeh/jackcess-dotnet.git ext/jackcess-dotnet
 ```
+
+To build markmario's upstream tree without the `JackcessDotNet` legacy API, use
+[`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet) instead.
 
 ```xml
 <ProjectReference Include="..\..\ext\jackcess-dotnet\src\JackcessDotNet\JackcessDotNet.csproj" />

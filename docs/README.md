@@ -1,9 +1,14 @@
-# Jackcess.Net documentation
+# JackcessDotNet documentation
 
-Jackcess.Net reads and writes Microsoft Access files, `.mdb` and `.accdb`, in managed code, with no ODBC or ACE
+This repository ships the [**JackcessDotNet**](https://www.nuget.org/packages/JackcessDotNet) package. From 4.0
+onward, its engine and docs track **[`markmario/jackcess-dotnet`](https://github.com/markmario/jackcess-dotnet)**
+(the **`Jackcess.Net`** package on NuGet), merged here while keeping the `JackcessDotNet` API surface. The
+[README](../README.md#lineage) summarises how this repo relates to that upstream and to Java Jackcess.
+
+The library reads and writes Microsoft Access files, `.mdb` and `.accdb`, in managed code, with no ODBC or ACE
 driver. These pages describe what it does, topic by topic, and how what it writes was checked against Access
-itself. The project's [README](../README.md) has a quick start and a summary; the [CHANGELOG](../CHANGELOG.md) has
-every change.
+itself. The project's [README](../README.md) has a quick start; the [CHANGELOG](../CHANGELOG.md) records changes
+on this fork (upstream history: [markmario CHANGELOG](https://github.com/markmario/jackcess-dotnet/blob/main/CHANGELOG.md)).
 
 ## Contents
 
