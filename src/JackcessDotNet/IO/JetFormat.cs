@@ -150,7 +150,7 @@ internal sealed class JetFormat
 #if !NETFRAMEWORK
         // .NET Framework has legacy code pages (cp1252 etc.) in-box; .NET does not, and
         // has them from this provider. The netstandard2.0 assembly registers it too: it
-        // is the one a .NET 8 or 9 application loads, and without the provider no
+        // is the one a .NET Standard 2.0 consumer loads, and without the provider no
         // database opens there. On .NET Framework the provider adds nothing and is harmless.
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 #endif

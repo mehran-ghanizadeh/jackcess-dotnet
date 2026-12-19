@@ -107,7 +107,7 @@ jobs:
       # The build writes the package (GeneratePackageOnBuild). What it says each
       # target depends on is what an application on that target restores, so it
       # is stated here and a change to it fails: .NET 10 and 11 need no package,
-      # and the netstandard2.0 assembly - the one .NET 8 and 9 and .NET
+      # and the netstandard2.0 assembly - the one .NET Standard 2.0 consumers and .NET
       # Framework 4.7.2 get - needs all four of these.
       - name: Check the package's dependencies
         shell: pwsh
@@ -151,10 +151,10 @@ jobs:
   # assembly has code of its own (Util/FrameworkCompat.cs) and the framework's
   # own text encodings, hashing, parsing and formatting.
   #
-  # netstandard2.0, the library's fourth target, has no runtime of its own, so
+  # netstandard2.0, the library's portable target, has no runtime of its own, so
   # no test project can target it. NetStandardAsset has the test project
   # reference that assembly whatever its own framework: on net10.0 it is loaded
-  # as an application on .NET 8 or 9 loads it, and on net48 as one on .NET
+  # as a .NET Standard 2.0 consumer would, and on net48 as one on .NET
   # Framework 4.7.2 does.
   #
   # net48, 32-bit is the net48 tests in a 32-bit process (-p:TestX86=true): .NET Framework computes doubles there

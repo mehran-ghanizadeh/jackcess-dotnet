@@ -6,12 +6,13 @@
 [![Repo](https://img.shields.io/badge/repo-jackcess--dotnet-181717?logo=github)](https://github.com/mehran-ghanizadeh/jackcess-dotnet)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Pure .NET 10 library for reading and writing Microsoft Access (`.mdb` / `.accdb`) files.
-No ODBC, no ACE drivers, no native dependencies, no NuGet dependencies — runs anywhere
-.NET 10 runs (Windows, Linux, macOS, containers).
+Pure managed library for reading and writing Microsoft Access (`.mdb` / `.accdb`) files.
+No ODBC, no ACE drivers, no native dependencies, no NuGet dependencies.
 
-> **2.0.0 targets `net10.0`.** 1.2.x is the last `net8.0` release; stay on it if you
-> cannot move off .NET 8.
+The NuGet package ships **`net10.0`**, **`net48`**, and **`netstandard2.0`** assemblies — use it
+from current .NET runtimes, .NET Framework 4.8+, or any .NET Standard 2.0–compatible host
+(Windows, Linux, macOS, containers). Older package versions targeted earlier frameworks; see
+[CHANGELOG.md](CHANGELOG.md) when upgrading from 1.x.
 
 This is a C# port of the [`spannm/jackcess`](https://github.com/spannm/jackcess) Java
 project (a maintained fork of the original [Jackcess](https://jackcess.sourceforge.io/)

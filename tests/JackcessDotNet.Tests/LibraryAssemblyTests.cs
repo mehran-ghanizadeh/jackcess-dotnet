@@ -7,7 +7,7 @@ namespace JackcessDotNet.Tests;
 /// <summary>
 /// The library has an assembly for each of its target frameworks, and the tests run against each: the one for the
 /// tests' own framework, or, built with <c>-p:NetStandardAsset=true</c>, the netstandard2.0 one, which is what an
-/// application on .NET 8 or 9, or on .NET Framework 4.7.2 or earlier, loads. A run against the wrong assembly
+/// .NET Standard 2.0 consumer, or on .NET Framework 4.7.2 or earlier, loads. A run against the wrong assembly
 /// passes every other test and tests nothing it was for, so this one says which assembly is loaded.
 /// </summary>
 public sealed class LibraryAssemblyTests

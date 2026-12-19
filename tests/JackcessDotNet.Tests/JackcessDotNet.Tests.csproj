@@ -34,7 +34,7 @@
 
   <!--
     -p:NetStandardAsset=true: the same tests against the library's netstandard2.0 assembly, which no test
-    project can target. On net10.0 it is loaded as an application on .NET 8 or 9 loads it; on net48, as one
+    project can target. On net10.0 it is loaded as a .NET Standard 2.0 consumer would; on net48, as one
     on .NET Framework 4.7.2 does. Built to folders of its own, so it is never left where the ordinary build's
     is expected.
   -->

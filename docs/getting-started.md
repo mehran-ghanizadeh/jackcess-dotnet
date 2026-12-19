@@ -18,22 +18,21 @@ have to travel with it; the package carries both.
 
 ## Supported frameworks
 
-The package has four assemblies, and NuGet gives an application the nearest one:
+The package has three assemblies, and NuGet gives an application the nearest one:
 
 | The application runs on | It gets | Package dependencies | The tests run it on |
 |---|---|---|---|
-| .NET 10 | `net10.0` | none | .NET 10 |
-| .NET 11 and later | `net11.0` | none | .NET 11 |
+| Modern .NET (package `net10.0`) | `net10.0` | none | current .NET SDK test runtime |
 | .NET Framework 4.8 and 4.8.1 | `net48` | `System.Memory`, `Microsoft.Bcl.HashCode` | .NET Framework 4.8 |
-| .NET 8 and 9, .NET Framework 4.6.2 to 4.7.2, anything else on .NET Standard 2.0 (Mono, Unity) | `netstandard2.0` | those two, `System.ComponentModel.Annotations` and `System.Text.Encoding.CodePages` | .NET 10 and .NET Framework 4.8 |
+| .NET Framework 4.6.2–4.7.2, Mono, Unity, or any other .NET Standard 2.0 host | `netstandard2.0` | those two, `System.ComponentModel.Annotations` and `System.Text.Encoding.CodePages` | current .NET SDK and .NET Framework 4.8 |
 
-Every row is the whole test suite, on every pull request. The `netstandard2.0` assembly is not run on .NET 8 or
-9, on .NET Framework 4.7.2, or on Mono or Unity themselves: .NET 10 and .NET Framework 4.8 stand in for them
+Every row is the whole test suite, on every pull request. The `netstandard2.0` assembly is not executed on every
+consumer runtime in CI; the test matrix uses a current .NET SDK and .NET Framework 4.8 as stand-ins
 ([Testing](building-and-testing.md#testing)).
 
 There is no `net472` assembly: an application on .NET Framework 4.7.2 gets the `netstandard2.0` one, and
 .NET Framework 4.8 is the oldest with an assembly of its own. `net48` rather than `net481` because 4.8 runs on
-more versions of Windows and the code is the same. The public API is the same in all four.
+more versions of Windows and the code is the same. The public API is the same across the three assemblies.
 
 ## Referencing the source
 

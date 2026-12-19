@@ -30,8 +30,8 @@ would be replaced by LF" where `core.safecrlf` is set. In such a clone, with no 
 - The tests are xUnit.net v3 and run on .NET 10, .NET 11 and .NET Framework 4.8: `dotnet test` runs all three,
   and `--framework net48` runs one.
 - The `netstandard2.0` assembly is not one a test project can target, so the same tests run against it with
-  `-p:NetStandardAsset=true`, on .NET 10 (as an application on .NET 8 or 9 loads it) and on .NET Framework 4.8
-  (as one on 4.7.2 does). `LibraryAssemblyTests` fails if the assembly loaded is not the one the build was for.
+  `-p:NetStandardAsset=true`, on a current .NET SDK (as a .NET Standard 2.0 consumer loads it) and on .NET Framework 4.8
+  (as an older framework that references `netstandard2.0` does). `LibraryAssemblyTests` fails if the assembly loaded is not the one the build was for.
   That build goes to `bin/Release-netstandard`, beside the ordinary one:
   `dotnet test --project tests/JackcessDotNet.Tests --configuration Release --framework net10.0 -p:NetStandardAsset=true`
 - `-p:TestX86=true` runs the .NET Framework 4.8 tests in a 32-bit process, where .NET Framework computes doubles

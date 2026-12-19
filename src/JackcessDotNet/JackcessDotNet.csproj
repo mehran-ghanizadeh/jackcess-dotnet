@@ -20,7 +20,7 @@
          next major in the same change, so it cannot ship as a minor or patch release. 2.0.0 because the
          public API has changed since upstream's 1.2.2, where this repository started. -->
     <MinimumReleaseVersion>2.0.0</MinimumReleaseVersion>
-    <Description>Pure managed library for reading and writing Microsoft Access (.mdb and .accdb) files, for .NET 10, .NET 11, .NET Framework 4.8 and .NET Standard 2.0, with no ACE or ODBC driver. A port of the Jackcess Java library whose files are checked against Access's own engine.</Description>
+    <Description>Pure managed library for reading and writing Microsoft Access (.mdb and .accdb) files for modern .NET (net10.0), .NET Framework 4.8, and .NET Standard 2.0, with no ACE or ODBC driver. A port of the Jackcess Java library whose files are checked against Access's own engine.</Description>
     <Authors>Mehran Ghanizadeh; markmario</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <Optimize>true</Optimize>
@@ -91,7 +91,7 @@
     <PackageReference Include="System.ComponentModel.Annotations" Version="5.0.0" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
     <!-- The legacy code pages (cp1252 etc.). .NET Framework has them in-box, and .NET 10 and 11 have
          this provider in the framework itself, so only the netstandard2.0 assembly needs the package:
-         it is the one a .NET 8 or 9 application loads (see JetFormat.InitEncodings). -->
+         it is the one a .NET Standard 2.0 consumer loads (see JetFormat.InitEncodings). -->
     <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
     <PackageReference Include="System.Memory" Version="4.6.0" />
     <PackageReference Include="Microsoft.Bcl.HashCode" Version="6.0.0" />
